@@ -44,6 +44,7 @@ REQUIRED_KEYS: dict[str, set[str]] = {
         "calibration",
     },
     "telephony.yaml": {"seed", "sample_rates", "bandpass", "codec", "noise", "apply"},
+    "eval.yaml": {"seed", "bootstrap"},
     "safety.yaml": {
         "allowed_actions",
         "operating_point",

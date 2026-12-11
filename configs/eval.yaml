@@ -1,0 +1,16 @@
+# configs/eval.yaml: evaluation settings (src/vaani/eval/).
+#
+# SKELETON. Every value is a placeholder (null) until a human decides it.
+# Related settings live elsewhere (single source each):
+#   - ECE bin count:            configs/train.yaml -> calibration.ece_bins
+#   - minimum subgroup size:     configs/data.yaml  -> subgroups.min_group_n
+#   - distress false-alarm rate: configs/safety.yaml -> operating_point.target_false_alarm_rate
+#
+# Rule: the test split is touched only for final reported numbers (PROJECT_GUIDE 2.5).
+
+seed: null                    # bootstrap RNG seed
+
+bootstrap:
+  n_resamples: null           # number of bootstrap resamples
+  confidence: null            # e.g. 0.95 for a 95% interval
+  resample_by: null           # one of: clip | speaker (speaker = cluster bootstrap; respects speaker-independence)
