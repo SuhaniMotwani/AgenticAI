@@ -67,6 +67,24 @@ audio_quality:                # computed UPSTREAM; any tripped -> audio_quality_
   dropout_max_s: null
   min_rms: null
 
+# Plain-language reason codes (safety/reason_codes.py). REQUIRED to build reason codes.
+# They describe which interpretable INPUT features moved most vs the caller's own baseline,
+# not the network's internal reasoning.
+reason_codes:
+  top_k: null                 # max reasons shown per update
+  min_abs_z: null             # only |standardised deviation| >= this is reported
+  features: null              # mapping: eGeMAPS feature name -> plain label (lowercase letters, spaces, ()/- ; no digits)
+  # Candidate eGeMAPS v02 names, UNVERIFIED: check them against the opensmile output (P3.1)
+  # before use. eGeMAPS has no direct speech-rate feature; choosing a proxy is a human decision.
+  #   F0semitoneFrom27.5Hz_sma3nz_stddevNorm  -> e.g. "pitch variance"
+  #   F0semitoneFrom27.5Hz_sma3nz_amean       -> e.g. "pitch"
+  #   loudness_sma3_amean                     -> e.g. "loudness"
+  #   jitterLocal_sma3nz_amean                -> e.g. "jitter"
+  #   shimmerLocaldB_sma3nz_amean             -> e.g. "shimmer"
+  #   MeanUnvoicedSegmentLength               -> e.g. "pauses"
+  #   VoicedSegmentsPerSec                    -> e.g. "speech rate" (proxy; human decides)
+
+# Audit log (safety/audit_log.py). enabled is REQUIRED (true/false); dir required if true.
 audit_log:
   enabled: null
   dir: null                   # under logs/ (git-ignored). Entries never contain audio or personal data.

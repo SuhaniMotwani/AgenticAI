@@ -27,7 +27,7 @@ wavlm:
 # Branch B: interpretable acoustic features (features/egemaps.py)
 egemaps:
   feature_set: null           # spec: eGeMAPS v02 functionals, 88 features (openSMILE)
-  reason_code_features: null  # named features kept for reason codes: F0, jitter, shimmer, speech rate, pause ratio
+  # Reason-code features are configured ONLY in configs/safety.yaml -> reason_codes.features.
 
 # Within-call baselining (features/baseline.py)
 baselining:

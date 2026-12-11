@@ -54,6 +54,7 @@ REQUIRED_KEYS: dict[str, set[str]] = {
         "action_policy",
         "smoothing",
         "audio_quality",
+        "reason_codes",
         "audit_log",
     },
     "states_mapping.yaml": {

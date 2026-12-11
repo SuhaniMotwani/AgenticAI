@@ -104,6 +104,8 @@ cache/
 tmp/
 temp/
 *.tmp
+audit_*.jsonl
+*.jsonl
 
 # ---------- 7. Demo recordings ----------
 demo/calls/**
