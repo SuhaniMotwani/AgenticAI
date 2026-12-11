@@ -33,12 +33,16 @@ egemaps:
   # Reason-code features are configured ONLY in configs/safety.yaml -> reason_codes.features.
 
 # Within-call baselining (features/baseline.py)
+# One frame = one window; frames arrive every window.hop_s, and each voiced frame counts
+# as hop_s seconds of voiced speech. All counts below are per feature (NaN values do not count).
 baselining:
   enabled: null
-  warmup_voiced_s: null       # spec: ~first 10 s of voiced speech
-  ema_alpha: null             # slow EMA update after warm-up
-  min_voiced_s: null          # less voiced speech than this -> population-stats fallback
-  min_std: null               # variance floor / "baseline unreliable" check
+  warmup_voiced_s: 10         # spec: "first ~10 s of calm speech" (Round 1 abstract). Exact running stats until then.
+  ema_alpha: null             # slow EMA weight per voiced frame after warm-up, in (0, 1]
+  min_voiced_s: null          # less voiced speech than this -> population-stats fallback (per feature)
+  min_std_ratio: null         # call std < min_std_ratio * population std -> "baseline unreliable" -> fallback (per feature)
+  clip_z: null                # standardised deviations clipped to [-clip_z, clip_z]
+  population_stats_path: null # JSON from PopulationStats.save, computed on the TRAINING split only; put it under data/ (git-ignored)
   apply_to: null              # D6, decided by ablation: egemaps_only | egemaps_and_embedding
 
 # Fusion + output heads (models/fusion.py, models/heads.py)

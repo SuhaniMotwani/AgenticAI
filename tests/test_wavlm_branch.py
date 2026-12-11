@@ -422,14 +422,61 @@ def test_branch_has_no_head_modules() -> None:
 
 
 # ---------------------------------------------------------------- real weights (skips offline)
-def test_real_weights_if_cached() -> None:
-    """Uses microsoft/wavlm-base-plus ONLY if already cached locally; never downloads."""
+def _block_network(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Make every outgoing socket connection fail, and record that it was attempted."""
+    import socket
+
+    attempts: list[Any] = []
+
+    def refuse(self: socket.socket, address: Any, *a: Any, **k: Any) -> None:
+        attempts.append(address)
+        raise OSError("network blocked by test")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    return attempts
+
+
+def _join_conversion_threads() -> None:
+    import threading
+
+    for t in threading.enumerate():
+        if t.name == "Thread-auto_conversion":
+            t.join(timeout=30)
+
+
+@pytest.mark.parametrize("before", [None, "keep"])
+def test_from_pretrained_restores_conversion_env(before: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The temporary DISABLE_SAFETENSORS_CONVERSION setting is undone, even on failure."""
+    import os
+
+    _block_network(monkeypatch)
+    if before is None:
+        monkeypatch.delenv(wb._NO_CONVERSION_ENV, raising=False)
+    else:
+        monkeypatch.setenv(wb._NO_CONVERSION_ENV, before)
+    with pytest.raises(OSError):  # a repo id that is certainly not cached
+        WavLMBranch.from_pretrained(make_config(checkpoint="vaani-test/not-a-real-model"), local_files_only=True)
+    assert os.environ.get(wb._NO_CONVERSION_ENV) == before
+
+
+def test_real_weights_if_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Uses microsoft/wavlm-base-plus ONLY if already cached locally.
+
+    Never downloads and never even opens a network connection (including transformers'
+    background safetensors auto-conversion thread): all sockets are blocked and recorded.
+    """
     cfg = make_config()
+    attempts = _block_network(monkeypatch)
     try:
         branch = WavLMBranch.from_pretrained(cfg, local_files_only=True).eval()
     except OSError as exc:  # not cached (huggingface raises an OSError subclass)
+        _join_conversion_threads()
+        assert attempts == [], f"network connection attempted: {attempts}"
         pytest.skip(f"{cfg.checkpoint} weights not in the local Hugging Face cache ({type(exc).__name__}); "
                     "this test never downloads")
+    _join_conversion_threads()
+    assert attempts == [], f"network connection attempted while loading cached weights: {attempts}"
     assert branch.hidden_size == 768
     assert branch.num_transformer_layers == 8
     with torch.no_grad():

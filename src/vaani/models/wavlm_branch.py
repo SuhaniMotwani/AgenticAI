@@ -25,6 +25,7 @@ Weights are never written to tracked repo locations: inside the repository,
 
 from __future__ import annotations
 
+import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -42,6 +43,7 @@ POOLING = "mean_std"
 _VAR_EPS = 1e-6
 
 EXPORT_FORMAT = "vaani-wavlm-branch-v1"
+_NO_CONVERSION_ENV = "DISABLE_SAFETENSORS_CONVERSION"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -216,12 +218,26 @@ class WavLMBranch(nn.Module):
             raise WavLMBranchConfigError("model.yaml: wavlm.checkpoint must be set to load real weights")
         if cache_dir is not None:
             _refuse_repo_path(Path(cache_dir))
-        encoder = WavLMModel.from_pretrained(
-            config.checkpoint,
+        kwargs: dict[str, Any] = dict(
             local_files_only=local_files_only,
             cache_dir=None if cache_dir is None else str(cache_dir),
             dtype=torch.float32,
         )
+        if not local_files_only:
+            return cls(config, WavLMModel.from_pretrained(config.checkpoint, **kwargs))
+        # transformers starts a background "safetensors auto-conversion" thread that
+        # contacts the Hugging Face Hub when it loads a cached pytorch_model.bin, even with
+        # local_files_only=True. Its only per-call off switch is this environment variable
+        # (read when from_pretrained decides whether to start the thread); restored after.
+        old = os.environ.get(_NO_CONVERSION_ENV)
+        os.environ[_NO_CONVERSION_ENV] = "1"
+        try:
+            encoder = WavLMModel.from_pretrained(config.checkpoint, **kwargs)
+        finally:
+            if old is None:
+                os.environ.pop(_NO_CONVERSION_ENV, None)
+            else:
+                os.environ[_NO_CONVERSION_ENV] = old
         return cls(config, encoder)
 
     # ----------------------------------------------------------------- properties
