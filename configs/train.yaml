@@ -39,6 +39,12 @@ loss_weights:
   contrastive: null
 
 class_weighting: null         # how state-CE class weights are computed (from TRAIN only)
+# Weights used by models/losses.py. Set EITHER class_weights_path (JSON written by
+# TrainingWeights.save, computed on the TRAIN split; keep it under data/ or models/) OR both
+# inline values. Never computed from the batch being scored. All must be finite and > 0.
+class_weights_path: null
+state_class_weights: null     # list, one weight per state (length = model.yaml heads.num_states)
+distress_pos_weight: null     # positive-class weight for the distress BCE (proxy label)
 
 # Gradient-reversal lambda schedule (spec: gradual ramp, PROJECT_GUIDE 3.3)
 grl_schedule:

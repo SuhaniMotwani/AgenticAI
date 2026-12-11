@@ -23,7 +23,8 @@ wavlm:
   layer_weighting: null       # spec: learnable softmax-weighted sum. models/wavlm_branch.py requires: softmax
   pooling: null               # one of: mean_std | attentive. models/wavlm_branch.py implements only: mean_std
   freeze_encoder: null        # whether encoder weights are trained or frozen (true/false; required)
-  embedding_dim: null         # optional cross-check; with mean_std pooling it must equal 2 * hidden_size (1536 for Base+)
+  embedding_dim: null         # with mean_std pooling it must equal 2 * hidden_size (1536 for Base+).
+                              # Optional for wavlm_branch.py (cross-check), REQUIRED by fusion.py (Branch A input size)
 
 # Branch B: interpretable acoustic features (features/egemaps.py)
 egemaps:
@@ -46,16 +47,19 @@ baselining:
   apply_to: null              # D6, decided by ablation: egemaps_only | egemaps_and_embedding
 
 # Fusion + output heads (models/fusion.py, models/heads.py)
+# Branch A input size = wavlm.embedding_dim (required here). Branch B input = F baselined
+# deviations + F missing flags + 1 voiced flag = 2F + 1 (see models/fusion.py).
 fusion:
+  input_dim_b: null           # F: number of baselined Branch B features (which eGeMAPS columns: human decision)
   proj_dim_a: null
   proj_dim_b: null
   hidden_dim: null
-  dropout: null
+  dropout: null               # in [0, 1)
 
 heads:
   arousal: null               # spec: tanh output in [-1, 1], CCC loss
   valence: null               # spec: tanh output in [-1, 1], CCC loss
-  num_states: null            # spec: 7 unless merged (D4); must equal len(target_states) in states_mapping.yaml
+  num_states: null            # spec: "seven discrete states" unless merged (D4); must equal len(target_states) in states_mapping.yaml
   distress: null              # spec: sigmoid, calibrated on validation only
 
 # TRAINING ONLY: gradient-reversal adversaries (models/adversaries.py).
