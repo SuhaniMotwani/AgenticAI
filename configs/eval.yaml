@@ -22,3 +22,12 @@ probes:
   C: null                     # inverse L2 regularisation strength (> 0)
   max_iter: null              # solver iteration limit
   speaker_eval_fraction: null # within-speaker split: share of each speaker's utterances held out, in (0, 1)
+
+# Streaming latency harness (eval/latency.py, scripts/measure_latency.py; metric M7).
+# Run by a HUMAN on the demo laptop; results go under results/ as JSON.
+latency:
+  target_ms: 500              # spec: < 500 ms processing per update (Round 1 abstract; PROJECT_GUIDE 2 item 5)
+  warmup_updates: null        # updates run first and EXCLUDED from the statistics
+  measured_updates: null      # updates measured after warm-up (P5.4 prompt suggests 500; human sets it)
+  min_voiced_fraction: null   # refuse a result if fewer than this fraction of measured updates were voiced (scored), in (0, 1]
+  torch_num_threads: null     # null = leave PyTorch's default; the thread count actually used is recorded either way
