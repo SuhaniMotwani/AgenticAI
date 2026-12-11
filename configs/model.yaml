@@ -15,14 +15,15 @@ window:
 
 # Branch A: self-supervised encoder (models/wavlm_branch.py)
 wavlm:
-  checkpoint: null            # spec: microsoft/wavlm-base-plus
-  run_up_to_layer: null       # spec: run only the first 8 transformer layers; drop 9-12
+  checkpoint: microsoft/wavlm-base-plus  # spec: "WavLM-Base+" (Round 1 abstract); HF id confirmed by human (P4.2 addendum)
+  run_up_to_layer: 8          # spec: "truncated to layers 3-8" (Round 1 abstract): run only transformer layers 1-8; 9-12 deleted.
+                              # models/wavlm_branch.py requires run_up_to_layer == max(use_layers)
   use_layers: [3, 4, 5, 6, 7, 8]  # spec: layers 3-8 (Round 1 abstract); confirmed by the probing figure (P4.1).
                                   # 1-indexed transformer layers = HF hidden_states[i] (index 0 is the pre-transformer embedding)
-  layer_weighting: null       # spec: learnable softmax-weighted sum
-  pooling: null               # one of: mean_std | attentive
-  freeze_encoder: null        # whether encoder weights are trained or frozen
-  embedding_dim: null
+  layer_weighting: null       # spec: learnable softmax-weighted sum. models/wavlm_branch.py requires: softmax
+  pooling: null               # one of: mean_std | attentive. models/wavlm_branch.py implements only: mean_std
+  freeze_encoder: null        # whether encoder weights are trained or frozen (true/false; required)
+  embedding_dim: null         # optional cross-check; with mean_std pooling it must equal 2 * hidden_size (1536 for Base+)
 
 # Branch B: interpretable acoustic features (features/egemaps.py)
 egemaps:
