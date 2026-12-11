@@ -16,20 +16,20 @@ sample_rates:
 bandpass:
   low_hz: 300                 # spec: band-limit 300-3,400 Hz (brief, Starter Resources)
   high_hz: 3400               # spec: band-limit 300-3,400 Hz (brief, Starter Resources)
-  filter_type: null
-  filter_order: null
+  filter_type: null           # implemented: butterworth (zero-phase, sosfiltfilt)
+  filter_order: null          # positive integer
 
 codec:
-  tool: null                  # one of: ffmpeg | sox (system binaries, not pip packages)
-  choices: null               # spec: G.711 (mu-law or A-law) and/or AMR-NB
-  amr_nb_bitrate: null
-  fallback: null              # spec: if the AMR-NB encoder is missing, use G.711 and log/document it
+  tool: null                  # implemented: ffmpeg (system binary). sox is not implemented.
+  choices: null               # list from: g711_mulaw, g711_alaw, amr_nb (one drawn per clip). spec: G.711 and/or AMR-NB
+  amr_nb_bitrate: null        # required if amr_nb is chosen; one of 4750 5150 5900 6700 7400 7950 10200 12200
+  fallback: null              # g711_mulaw | g711_alaw. spec: if the AMR-NB encoder is missing, use G.711 and log/document it
 
 noise:
-  enabled: null
-  snr_db_min: null            # SNR drawn per clip in [min, max]
+  enabled: null               # true/false
+  snr_db_min: null            # SNR drawn per clip uniformly in [min, max]
   snr_db_max: null
-  source: null                # e.g. synthetic noise type, or a noise corpus (register it in docs/DATA.md first)
+  source: null                # implemented: white | pink (synthetic). A noise corpus would need registering in docs/DATA.md first
 
 apply:
   train_augmentation_prob: null   # used on the fly in training (see train.yaml)
