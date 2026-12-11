@@ -1,0 +1,34 @@
+# configs/states_mapping.yaml: source labels -> our states, derived arousal/valence, distress proxy.
+#
+# SKELETON. HUMAN DECIDES FIRST: decisions D2 (A/V derivation), D3 (distress proxy) and
+# D4 (7-state mapping / merges) are recorded in docs/DATA.md Section 3 before anything is
+# filled here. This file then mirrors that table exactly (P1.3). An agent must not choose
+# mappings.
+#
+# Label honesty (PROJECT_GUIDE 2.5.1): every row carries a label_type.
+#   real      = human-rated (our own annotations)
+#   derived   = A/V mapped from a category label
+#   proxy     = e.g. distress defined from proxies
+#   simulated = e.g. PTP outcomes
+
+target_states: null           # brief: calm, stressed, angry, evasive, distressed, resigned, cooperative
+                              # (merge/drop allowed where public data is thin; document in merges/dropped)
+merges: null                  # e.g. {merged_name: [state_a, state_b]} with a one-line reason each
+dropped: null                 # states dropped, with a reason
+
+# Per dataset: source_label -> {state, arousal, valence, label_type}. Fill from docs/DATA.md only.
+source_labels:
+  crema_d: null
+  ravdess: null
+  meld: null
+  tess: null
+  emov_db: null
+  self_recorded: null
+
+derived_av:
+  method: null                # D2: how category -> arousal/valence in [-1, 1] is derived; label_type=derived
+
+distress_proxy:
+  definition: null            # D3: proxy rule (e.g. which categories / A-V region / role-play tag); label_type=proxy
+
+unmapped_policy: null         # P1.3: any unmapped source label must fail loudly (a test enforces it)

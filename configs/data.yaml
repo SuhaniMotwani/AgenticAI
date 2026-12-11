@@ -1,0 +1,75 @@
+# configs/data.yaml: dataset selection, paths, splits, subgroup attributes.
+#
+# SKELETON. Every value is a placeholder (null) until a human decides it.
+# Where PROJECT_GUIDE.md / the brief already states a value, the comment says "spec:" and
+# cites it; a human copies it in. Comments starting "e.g." are illustrations, not decisions.
+#
+# Decisions mirrored here: D1 (dataset set), D8 (Indian languages). Record them first in
+# docs/DATA.md; a dataset is registered there (licence verified on its official page)
+# BEFORE it is enabled here.
+# All paths point under data/, which is git-ignored. No data in the repo.
+
+seed: null                    # split seed. Set once; splits are FROZEN after human review (PROJECT_GUIDE 2.5)
+
+paths:
+  raw_dir: null               # downloaded public datasets (humans download)
+  processed_dir: null         # resampled audio / feature caches / metadata table
+  simulated_dir: null         # telephony-simulated audio
+  self_recorded_dir: null     # consented recordings; loaders read anonymised metadata only (IDs like S001)
+  splits_dir: null            # frozen split CSVs (clip_id, speaker_id only)
+  metadata_csv: null          # unified metadata table written by scripts/build_metadata.py (P1.2)
+
+audio:
+  sample_rate_hz: null        # spec: 16 kHz model input (PROJECT_GUIDE 3.1)
+  mono: null                  # spec: mono per channel (borrower / agent split upstream)
+
+# D1. One block per candidate dataset (PROJECT_GUIDE Section 5). Leave enabled: null
+# until the dataset is registered in docs/DATA.md.
+datasets:
+  crema_d:
+    enabled: null
+    role: null                # one of: train_val_test | cross_corpus_test | matched_text_only
+    root: null                # subfolder under raw_dir
+  ravdess:
+    enabled: null
+    role: null
+    root: null
+  meld:
+    enabled: null
+    role: null
+    root: null                # note: speakers overlap across MELD's official splits; re-split by speaker
+  tess:
+    enabled: null
+    role: null                # guide candidate: cross-corpus test only
+    root: null
+  emov_db:
+    enabled: null
+    role: null                # guide candidate: cross-corpus test only / matched-text
+    root: null
+  self_recorded_en_in:
+    enabled: null
+    role: null
+    root: null
+  self_recorded_hi:
+    enabled: null
+    role: null
+    root: null
+
+languages: null               # D8: e.g. [en-IN, hi] plus any second Indian language
+
+splits:
+  # Hard rule (not configurable): no speaker appears in more than one partition.
+  fractions:
+    train: null
+    val: null
+    test: null
+  stratify_by: null           # P1.4: e.g. [gender, age_band] where available
+  cross_corpus_holdout: null  # list of dataset keys kept entirely out of train/val
+  frozen: null                # a HUMAN sets this after review; sign-off in docs/DEVIATIONS_FROM_ABSTRACT.md
+
+# Subgroup attributes: used ONLY for fairness reporting and adversarial de-biasing,
+# never as model inputs at inference (PROJECT_GUIDE 2.2).
+subgroups:
+  attributes: null            # spec: gender, age band, region/language (brief, success metrics)
+  age_band_edges: null        # band boundaries in years; human decides
+  min_group_n: null           # groups smaller than this are flagged, not reported as gaps (P7.3)

@@ -1,0 +1,72 @@
+# configs/safety.yaml: decision-layer parameters (safety/fsm.py, safety/actions.py).
+#
+# HUMAN-OWNED (safety owner, decision D5). An AI agent must not set or change any value in
+# this file without an explicit human instruction (AGENTS.md rule 4, PROJECT_GUIDE 2.3).
+#
+# SKELETON. Every value is a placeholder (null) until the safety owner decides it.
+#
+# Invariants that are enforced in CODE (typed action enums), not by this file:
+#   - States: NORMAL -> CAUTION -> DISTRESS_LATCH -> HANDOFF, a one-way ratchet within a call.
+#   - Escalation-class actions (CONTINUE, OFFER_RESTRUCTURING, any future pressure action)
+#     are defined in code (PROJECT_GUIDE 3.4). After DISTRESS_LATCH the action type has no
+#     escalation-class member: only SLOW_EMPATHISE (hold) and HAND_OFF exist.
+#   - Low confidence, clipping, dropout, NaN/Inf or missing input -> safe branch; never lowers state.
+# The model-check and fuzz tests import the escalation definition from code, not from here.
+
+# ALLOWED ACTIONS ARE DEFINED IN CODE (typed enums per state). CONFIG MAY ONLY NARROW THEM,
+# NEVER WIDEN (PROJECT_GUIDE 3.4). null = no narrowing (use the code's full set for that state).
+# If a list is given, the FSM checks at startup that it is a non-empty subset of the code's set
+# for that state and REFUSES TO START on any mismatch (fail closed).
+# Actions: CONTINUE, SLOW_EMPATHISE, OFFER_RESTRUCTURING, HAND_OFF.
+allowed_actions:
+  NORMAL: null                # code set (default design): CONTINUE, SLOW_EMPATHISE
+  CAUTION: null               # code set (default design): SLOW_EMPATHISE, OFFER_RESTRUCTURING
+  DISTRESS_LATCH: null        # code set: SLOW_EMPATHISE, HAND_OFF (no escalation-class member)
+  HANDOFF: null               # code set: HAND_OFF
+
+# Distress operating point. The target false-alarm rate is fixed by the abstract; the
+# threshold itself is chosen on VALIDATION only (P4.8) and goes in thresholds.distress_latch.
+operating_point:
+  target_false_alarm_rate: 0.05   # spec: distress recall at a fixed 5% false-alarm rate (Round 1 abstract, Section 8)
+
+thresholds:                   # all REQUIRED (FSM refuses to start while null); distress_latch from validation only
+  caution_enter: null         # smoothed distress prob (or other signal) that moves NORMAL -> CAUTION
+  distress_latch: null        # chosen on VALIDATION at operating_point.target_false_alarm_rate (P4.8 proposal file)
+  min_confidence: null        # below this -> safe branch
+
+# Provenance of distress_latch, filled when a human copies the validated proposal in.
+threshold_provenance:
+  source_file: null
+  chosen_on: null             # must be: validation
+  date: null
+  reviewed_by: null           # initials only
+
+# CAUTION -> NORMAL relax rule (D5). DISTRESS_LATCH and HANDOFF never relax.
+caution_relax:
+  enabled: null
+  below_prob: null
+  hold_s: null
+
+# DISTRESS_LATCH -> HANDOFF transition (D5). REQUIRED: the FSM refuses to start while null.
+handoff:
+  delay_s: null               # seconds after the latch; HANDOFF on the first later update at/after it (0 = next update)
+
+# Which action the FSM recommends inside a state (D5). null = never offer automatically.
+action_policy:
+  restructure_states: null    # in CAUTION, OFFER_RESTRUCTURING if any of these discrete states'
+  restructure_min_prob: null  # probability >= restructure_min_prob; otherwise SLOW_EMPATHISE. Set both or neither.
+
+# Applied UPSTREAM by the streaming engine; the FSM receives the already-smoothed probability.
+smoothing:
+  method: null                # e.g. EMA or moving average over per-second distress probs
+  window_s: null
+  ema_alpha: null
+
+audio_quality:                # computed UPSTREAM; any tripped -> audio_quality_ok=False -> FSM safe branch
+  clipping_ratio_max: null
+  dropout_max_s: null
+  min_rms: null
+
+audit_log:
+  enabled: null
+  dir: null                   # under logs/ (git-ignored). Entries never contain audio or personal data.

@@ -40,14 +40,14 @@ audio → channel split → VAD → 3 s windows / 1 s hop
       → safety FSM: NORMAL → CAUTION → DISTRESS_LATCH → HANDOFF
       → action + reason codes + audit log → UI
 ```
-Full details: [`PROJECT_GUIDE.md`](PROJECT_GUIDE.md), Section 3.
+Full details are in the technical report (architecture section).
 
 ## Repository layout
 
 ```
 configs/    YAML configs (data, model, training, telephony, safety)
 data/       git-ignored: raw, processed, simulated, self_recorded; splits/ holds frozen split CSVs (IDs only)
-docs/       DATA.md, ANNOTATION_PROTOCOL.md, CONSENT_FORM_TEMPLATE.md, RESULTS_TABLE.md, DEVIATIONS_FROM_ABSTRACT.md
+docs/       DATA.md, ANNOTATION_PROTOCOL.md, RESULTS_TABLE.md, DEVIATIONS_FROM_ABSTRACT.md
 notebooks/  Kaggle notebooks (outputs cleared)
 scripts/    one script per task: data, splits, telephony, train, evaluate, export, demo, reproduce
 src/vaani/  audio · features · models · training · safety · streaming · eval · app
@@ -114,7 +114,7 @@ Mostly acted public speech; no validation on real collection calls; Indian-langu
 
 ## Contributing / team workflow
 
-Version control is handled manually by team members. See [`PROJECT_GUIDE.md`](PROJECT_GUIDE.md) for rules, including the rule that AI coding assistants never run git commands in this repository.
+Version control is handled manually by team members. AI coding assistants were used for development under human review and never ran version-control commands; declared tools are listed in [`docs/ASSUMPTIONS.md`](docs/ASSUMPTIONS.md).
 
 ## Team
 

@@ -1,0 +1,42 @@
+# VAANI-Safe: LAPTOP inference + live demo + tests (CPU). Names only.
+# Training, baselines and offline evaluation (Kaggle) use requirements-offline.txt instead.
+# HUMAN: after the first successful install, pin exact versions (pip freeze) and keep this
+# file reproducible. Target Python 3.10/3.11 (PROJECT_GUIDE Phase 0).
+#
+# SYSTEM INSTALLS (not pip packages; install separately and put on PATH):
+#   - ffmpeg  (telephony simulation: G.711 / AMR-NB codecs; AMR-NB depends on the build)
+#   - sox     (optional alternative codec tool)
+# scripts/check_env.py (P0.2) verifies both and the available encoders.
+#
+# Rule: no ASR / Whisper here. Whisper lives only in requirements-offline.txt.
+
+# --- core ---
+numpy
+scipy
+pandas
+scikit-learn
+pyyaml
+tqdm
+
+# --- audio ---
+soundfile
+librosa              # loading + resampling (torchaudio dropped)
+silero-vad           # VAD; pip package bundles the model, so it works offline
+sounddevice          # live microphone; import only inside streaming/mic_runner.py
+opensmile            # eGeMAPS
+
+# --- model inference ---
+torch                # CPU build; needed until the int8 ONNX student exists
+transformers         # microsoft/wavlm-base-plus
+onnxruntime
+
+# --- evaluation helpers used locally ---
+krippendorff
+matplotlib
+
+# --- safety verification + tests ---
+hypothesis
+pytest
+
+# --- demo UI (decision D9) ---
+streamlit

@@ -1,0 +1,86 @@
+# configs/model.yaml: architecture of the inference model and training-only heads.
+#
+# SKELETON. Every value is a placeholder (null) until a human decides it.
+# "spec:" comments cite PROJECT_GUIDE.md Section 3 / the Round 1 abstract; a human copies
+# them in. Decisions mirrored here: D6 (what baselining applies to), D7 (student size).
+#
+# Hard rule: no ASR / Whisper / lexical encoder anywhere in the inference path
+# (PROJECT_GUIDE 2.4). The `adversaries` block is TRAINING ONLY.
+
+seed: null                    # model init seed (training seeds live in train.yaml)
+
+window:
+  length_s: 3                 # spec: 3 s window (Round 1 abstract, Section 3 "Perception")
+  hop_s: 1                    # spec: 1 s hop (Round 1 abstract); brief requires >= 1 update per second
+
+# Branch A: self-supervised encoder (models/wavlm_branch.py)
+wavlm:
+  checkpoint: null            # spec: microsoft/wavlm-base-plus
+  run_up_to_layer: null       # spec: run only the first 8 transformer layers; drop 9-12
+  use_layers: [3, 4, 5, 6, 7, 8]  # spec: layers 3-8 (Round 1 abstract); confirmed by the probing figure (P4.1).
+                                  # 1-indexed transformer layers = HF hidden_states[i] (index 0 is the pre-transformer embedding)
+  layer_weighting: null       # spec: learnable softmax-weighted sum
+  pooling: null               # one of: mean_std | attentive
+  freeze_encoder: null        # whether encoder weights are trained or frozen
+  embedding_dim: null
+
+# Branch B: interpretable acoustic features (features/egemaps.py)
+egemaps:
+  feature_set: null           # spec: eGeMAPS v02 functionals, 88 features (openSMILE)
+  reason_code_features: null  # named features kept for reason codes: F0, jitter, shimmer, speech rate, pause ratio
+
+# Within-call baselining (features/baseline.py)
+baselining:
+  enabled: null
+  warmup_voiced_s: null       # spec: ~first 10 s of voiced speech
+  ema_alpha: null             # slow EMA update after warm-up
+  min_voiced_s: null          # less voiced speech than this -> population-stats fallback
+  min_std: null               # variance floor / "baseline unreliable" check
+  apply_to: null              # D6, decided by ablation: egemaps_only | egemaps_and_embedding
+
+# Fusion + output heads (models/fusion.py, models/heads.py)
+fusion:
+  proj_dim_a: null
+  proj_dim_b: null
+  hidden_dim: null
+  dropout: null
+
+heads:
+  arousal: null               # spec: tanh output in [-1, 1], CCC loss
+  valence: null               # spec: tanh output in [-1, 1], CCC loss
+  num_states: null            # spec: 7 unless merged (D4); must equal len(target_states) in states_mapping.yaml
+  distress: null              # spec: sigmoid, calibrated on validation only
+
+# TRAINING ONLY: gradient-reversal adversaries (models/adversaries.py).
+# Inference code must not import these. Loss weights / lambda schedule are in train.yaml.
+adversaries:
+  lexical:
+    enabled: null
+    target: null              # one of: word_bag | phoneme_bag (pseudo-labels from Whisper, offline)
+    vocab_top_k: null         # size of the word-bag vocabulary (P4.0)
+    hidden_dim: null
+  speaker:
+    enabled: null
+    hidden_dim: null
+  gender:
+    enabled: null
+    hidden_dim: null
+  age:
+    enabled: null
+    hidden_dim: null
+  codec:
+    enabled: null
+    hidden_dim: null
+
+# Compression for CPU inference (models/distill.py, scripts/export_onnx.py)
+distillation:
+  enabled: null
+  student: null               # D7: student architecture/size
+  embedding_match_weight: null
+
+export:
+  onnx_opset: null
+  quantization: null          # spec: int8
+  calibration_windows: null   # number of VALIDATION windows for static int8 calibration (P5.2)
+  verify_windows: null        # windows for float-vs-int8 numerical check (P5.2)
+  output_dir: null            # under models/ (git-ignored)

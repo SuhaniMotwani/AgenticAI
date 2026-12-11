@@ -1,0 +1,224 @@
+# =====================================================================
+# VAANI-Safe .gitignore
+# Rule of thumb: if it is data, audio, a model weight, a secret, a
+# personal/consent record, a log, or something a script can regenerate,
+# it does NOT go to GitHub.
+# =====================================================================
+
+# ---------- 1. Datasets and audio (licences + privacy) ----------
+# Everything under data/ is ignored, EXCEPT folder placeholders and the
+# split files (clip IDs only, no audio, no personal data).
+data/**
+!data/**/
+!data/**/.gitkeep
+!data/splits/*.csv
+# Self-recorded data and anything derived from it never leaves the team
+data/splits/*self_recorded*
+data/self_recorded/**
+# Audio and video anywhere in the repo
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.opus
+*.amr
+*.aac
+*.wma
+*.aiff
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.webm
+# Dataset archives
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+
+# ---------- 2. Model weights and checkpoints ----------
+# Share weights via a Kaggle Dataset / Hugging Face / Drive link in README
+models/**
+!models/.gitkeep
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.bin
+*.h5
+*.npy
+*.npz
+*.pkl
+*.joblib
+checkpoints/
+lightning_logs/
+
+# ---------- 3. Secrets and credentials (NEVER commit) ----------
+.env
+.env.*
+*.env
+secrets/
+*.key
+*.pem
+*.p12
+kaggle.json
+.kaggle/
+*_token*
+*token.json
+*token.txt
+*credentials*
+huggingface_token*
+.huggingface/
+
+# ---------- 4. Personal data, consent and annotation records ----------
+consent_signed/
+docs/consent_signed/
+consent_scans/
+speaker_id_map*
+**/speaker_id_map*
+annotations_raw/
+annotator_sheets_private/
+participants_private/
+
+# ---------- 5. Results: keep summary tables/figures, drop heavy or raw ----------
+results/raw/**
+!results/raw/.gitkeep
+results/tmp/
+*.parquet
+predictions_*.csv
+
+# ---------- 6. Logs, experiment trackers, caches ----------
+logs/**
+!logs/.gitkeep
+*.log
+wandb/
+mlruns/
+runs/
+tensorboard/
+.cache/
+cache/
+tmp/
+temp/
+*.tmp
+
+# ---------- 7. Demo recordings ----------
+demo/calls/**
+!demo/calls/.gitkeep
+demo/*.mp4
+demo/*.mov
+demo_video*
+
+# ---------- 8. Python ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# ---------- 9. Virtual environments ----------
+.venv/
+venv/
+env/
+ENV/
+.conda/
+
+# ---------- 10. Notebooks ----------
+.ipynb_checkpoints/
+# Notebooks may be committed ONLY with outputs cleared (outputs can hold
+# audio, paths, tokens). Kaggle exports with outputs go here instead:
+notebooks/outputs/
+notebooks/*_with_outputs.ipynb
+
+# ---------- 11. Editors, IDEs, AI tools ----------
+.vscode/
+.idea/
+*.code-workspace
+.antigravity/
+.gemini/
+.claude/
+.cursor/
+*.swp
+*.swo
+*~
+
+# ---------- 12. OS files ----------
+.DS_Store
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# ---------- 13. Report/office build artefacts ----------
+*.aux
+*.out
+*.synctex.gz
+~$*
+
+# ---------- 14. Private build-time documents (not needed by judges; not for GitHub) ----------
+# Kept on our machines only. Everything a reviewer needs is in README.md, docs/DATA.md,
+# docs/ASSUMPTIONS.md, docs/DEVIATIONS_FROM_ABSTRACT.md, docs/ANNOTATION_PROTOCOL.md,
+# docs/RESULTS_TABLE.md and the technical report.
+PROJECT_GUIDE.md
+AGENTS.md
+docs/ANTIGRAVITY_PROMPTS.md
+docs/SPRINT_PLAN.md
+docs/QA_PREP.md
+docs/CONSENT_FORM_TEMPLATE.md
+docs/reference/
+
+# ---------- 15. Extra safety nets (agent scratch, caches, web UI, Hydra) ----------
+.agent/
+.agents/
+scratch/
+sandbox/
+node_modules/
+.next/
+hf_cache/
+.hf_cache/
+outputs/
+multirun/
+
+# ---------- 16. Defensive: dataset folders / caches that land outside data/ ----------
+# Download datasets ONLY into data/raw/. These catch accidents (non-audio files such as
+# metadata CSVs and READMEs inside dataset folders are not covered by the *.wav rule).
+/raw/
+/processed/
+/simulated/
+/features/
+/embeddings/
+/transcripts/
+/datasets/
+/dataset/
+/kaggle_output/
+/kaggle_outputs/
+AudioWAV/
+Actor_*/
+/CREMA*/
+/RAVDESS*/
+/MELD*/
+/TESS*/
+/EmoV*/
+/IEMOCAP*/
+/MSP*/
+models--*/
+.venv*/
+venv*/
+*.hdf5
+*.feather
+*.arrow

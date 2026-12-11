@@ -1,0 +1,48 @@
+# VAANI-Safe: OFFLINE training, baselines and evaluation (Kaggle). Names only.
+# Never install this on the demo laptop's inference environment: it contains ASR (Whisper),
+# which must never enter the inference path (AGENTS.md rule 3).
+#
+# On Kaggle: torch and transformers are intentionally NOT listed. Use the preinstalled
+# CUDA builds; do not reinstall or upgrade them. If running these scripts somewhere other
+# than Kaggle, install torch + transformers first, matching your CUDA/CPU setup.
+# Do not install sounddevice or streamlit on Kaggle (no microphone / PortAudio, no UI).
+#
+# SYSTEM INSTALLS (not pip packages): ffmpeg (telephony simulation, audio decoding) and
+# optionally sox. scripts/check_env.py (P0.2) verifies them and the available encoders.
+#
+# HUMAN: pin exact versions after the first successful install.
+
+# --- core ---
+numpy
+scipy
+pandas
+scikit-learn
+pyyaml
+tqdm
+
+# --- audio + features ---
+soundfile
+librosa
+silero-vad
+opensmile
+pyworld              # WORLD vocoder for the prosody-transplant test (P7.2); needs a C compiler on Windows
+
+# --- offline ASR: pseudo-labels for the lexical adversary + text-only baseline ONLY ---
+faster-whisper
+
+# --- export / compression ---
+onnx
+onnxscript           # may be required by newer torch.onnx exporters
+onnxruntime
+
+# --- evaluation ---
+krippendorff
+matplotlib
+
+# --- tests ---
+hypothesis
+pytest
+
+# --- optional (uncomment if used) ---
+# g2p_en             # phoneme-bag pseudo-labels for English (P4.0); downloads extra data on first use
+# pyarrow            # only if feature caches are written as parquet

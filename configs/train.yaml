@@ -1,0 +1,84 @@
+# configs/train.yaml: training loop, losses, schedules, ablations, calibration.
+#
+# SKELETON. Every value is a placeholder (null) until a human decides it.
+# "spec:" comments cite PROJECT_GUIDE.md / docs/ANTIGRAVITY_PROMPTS.md.
+#
+# Hard rules: the TEST split is never read by training, early stopping, calibration or
+# threshold selection (PROJECT_GUIDE 2.5). Whisper runs offline only (pseudo-labels).
+
+seeds: null                   # list of seeds; spec target: 3-5 seeds, report mean and spread (2.5)
+
+device: null                  # cpu | cuda
+num_workers: null
+
+optim:
+  optimizer: null
+  lr: null
+  weight_decay: null
+  scheduler: null
+  grad_clip_norm: null
+  mixed_precision: null       # optional (P4.7)
+
+batch_size: null
+max_epochs: null
+
+early_stopping:
+  monitor: null               # a VALIDATION metric, e.g. val CCC arousal/valence or val UAR
+  patience: null
+
+loss_weights:
+  arousal_ccc: null
+  valence_ccc: null
+  state_ce: null
+  distress_bce: null
+  adv_lexical: null
+  adv_speaker: null
+  adv_gender: null
+  adv_age: null
+  adv_codec: null
+  contrastive: null
+
+class_weighting: null         # how state-CE class weights are computed (from TRAIN only)
+
+# Gradient-reversal lambda schedule (spec: gradual ramp, PROJECT_GUIDE 3.3)
+grl_schedule:
+  type: null
+  lambda_max: null
+  warmup_epochs: null
+
+# Supervised-contrastive loss on matched-text batches (P4.6)
+contrastive:
+  temperature: null
+  sentences_per_batch: null
+  affects_per_sentence: null
+
+# On-the-fly telephony augmentation; parameters live in configs/telephony.yaml
+augmentation:
+  telephony_prob: null
+
+# Ablation switches (P4.7 / P4.9). Defaults = full model.
+ablation:
+  disable_adversaries: null
+  disable_contrastive: null
+  disable_baselining: null
+  branches: null              # one of: both | a_only | b_only
+
+# --tiny smoke-test mode for CPU before using Kaggle quota
+tiny:
+  num_clips: 20               # spec: --tiny = 20 clips (ANTIGRAVITY_PROMPTS P4.7)
+  epochs: 1                   # spec: --tiny = 1 epoch (ANTIGRAVITY_PROMPTS P4.7)
+
+checkpoint:
+  dir: null                   # under models/ or /kaggle/working (never committed)
+  every_n_epochs: null        # spec: every epoch (P4.7)
+
+# Distress calibration + threshold (training/calibrate.py). VALIDATION data only.
+calibration:
+  method: null                # one of: temperature | isotonic
+  ece_bins: null
+  # The target false-alarm rate for threshold selection is read from
+  # configs/safety.yaml -> operating_point.target_false_alarm_rate (single source).
+  proposal_out: null          # threshold proposal file; a HUMAN copies it into safety.yaml (P4.8)
+
+logging:
+  metrics_json: null          # JSON metrics log path (under logs/ or results/raw/, git-ignored)

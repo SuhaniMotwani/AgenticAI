@@ -1,0 +1,37 @@
+# configs/telephony.yaml: telephony simulation (audio/telephony.py, scripts/simulate_telephony.py).
+#
+# SKELETON. Every value is a placeholder (null) until a human decides it.
+# "spec:" comments cite the brief's Starter Resources and PROJECT_GUIDE 3.2 / 2.5.
+#
+# Rules: ALL test audio is telephony-simulated; clean-audio numbers are reported separately
+# (PROJECT_GUIDE 2.5). Simulated audio is written under data/simulated/ (git-ignored).
+
+seed: null                    # makes codec choice / noise / SNR draws deterministic
+
+sample_rates:
+  input_hz: null              # spec: 16 kHz source
+  telephony_hz: 8000          # spec: resample to 8 kHz (brief, Starter Resources)
+  output_hz: null             # spec: upsample back to 16 kHz for WavLM
+
+bandpass:
+  low_hz: 300                 # spec: band-limit 300-3,400 Hz (brief, Starter Resources)
+  high_hz: 3400               # spec: band-limit 300-3,400 Hz (brief, Starter Resources)
+  filter_type: null
+  filter_order: null
+
+codec:
+  tool: null                  # one of: ffmpeg | sox (system binaries, not pip packages)
+  choices: null               # spec: G.711 (mu-law or A-law) and/or AMR-NB
+  amr_nb_bitrate: null
+  fallback: null              # spec: if the AMR-NB encoder is missing, use G.711 and log/document it
+
+noise:
+  enabled: null
+  snr_db_min: null            # SNR drawn per clip in [min, max]
+  snr_db_max: null
+  source: null                # e.g. synthetic noise type, or a noise corpus (register it in docs/DATA.md first)
+
+apply:
+  train_augmentation_prob: null   # used on the fly in training (see train.yaml)
+  test: null                      # spec: always on for reported test numbers
+  report_clean_separately: null   # spec: yes
