@@ -1,4 +1,7 @@
-"""Masked multi-task losses: CCC (arousal, valence), class-weighted CE (states), BCE (distress).
+"""Masked multi-task losses: CCC (arousal, valence), class-weighted CE (states), BCE (distress),
+plus the supervised-contrastive loss on matched-text batches (:func:`supervised_contrastive_loss`).
+
+TRAINING ONLY: no inference module imports this file (checked by a fresh-process test).
 
 Masking. Every sample carries, per target (arousal, valence, state, distress):
     available[target]  bool  - label exists for this sample
@@ -288,6 +291,135 @@ class MultiTaskLoss(nn.Module):
         if not bool(torch.isfinite(total)):
             raise FloatingPointError("loss is not finite")
         return LossOutput(total=total, terms=MappingProxyType(terms))
+
+
+# ============================================================================ supervised contrastive (TRAINING ONLY)
+@dataclass(frozen=True)
+class ContrastiveResult:
+    """Supervised-contrastive term. ``per_anchor`` is 0 where ``anchor_valid`` is False."""
+
+    loss: torch.Tensor
+    defined: bool
+    n_anchors: int
+    per_anchor: torch.Tensor
+    anchor_valid: torch.Tensor
+
+
+def _check_temperature(t: Any) -> float:
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) or t <= 0:
+        raise LossConfigError(f"contrastive temperature must be a finite number > 0 (got {t!r})")
+    if not math.isfinite(1.0 / t):
+        raise LossConfigError(f"contrastive temperature {t!r} is too small (1/temperature overflows)")
+    return float(t)
+
+
+def _check_hard_weight(w: Any) -> float:
+    if isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w <= 0:
+        raise LossConfigError(f"hard_negative_weight must be a finite number > 0 (got {w!r})")
+    return float(w)
+
+
+def supervised_contrastive_loss(
+    embeddings: torch.Tensor,
+    state: torch.Tensor,
+    state_available: torch.Tensor,
+    sentence_id: torch.Tensor,
+    speaker_id: torch.Tensor,
+    temperature: float,
+    hard_negative_weight: float = 1.0,
+    eps: float = 1e-8,
+) -> ContrastiveResult:
+    """Supervised-contrastive loss over matched-text batches. TRAINING ONLY.
+
+    Definitions (batch rows are distinct clips; ids are int64, -1 = unknown):
+      * Only the STATE label is used. A sample with ``state_available=False`` is excluded
+        everywhere, as an anchor and as a candidate. Arousal/valence (often derived or proxy)
+        are not used.
+      * Same sentence = both sentence ids known and equal; same speaker likewise.
+      * Positive for anchor i: a DIFFERENT clip j with the same state, unless j has the same
+        sentence AND the same speaker as i (a repeat of the same speaker saying the same
+        sentence is not a positive). Such repeats are neither positive nor negative: they are
+        left out of the anchor's denominator.
+      * Negative: any labelled sample with a different state. A negative with the SAME
+        sentence as the anchor is a HARD negative; its term in the denominator is multiplied
+        by ``hard_negative_weight`` (1 = plain loss).
+      * The anchor is never its own positive or negative.
+
+    For a valid anchor i (labelled, at least one positive), with s = cosine similarity of
+    L2-normalised embeddings (norm floored at ``eps``) and w = 1 or hard_negative_weight:
+
+        L_i = -(1/|P(i)|) * sum_{p in P(i)} [ s_ip/T - log sum_{a in P(i) u N(i)} w_ia exp(s_ia/T) ]
+
+    computed in float64 with a log-sum-exp. Anchors without a positive are skipped; the loss
+    is the mean over valid anchors. With no valid anchor the term is skipped: a finite zero
+    connected to the graph is returned with ``defined=False``.
+    """
+    tau = _check_temperature(temperature)
+    w_hard = _check_hard_weight(hard_negative_weight)
+    if embeddings.dim() != 2 or embeddings.shape[0] < 1:
+        raise ValueError("embeddings must be (B, D) with B >= 1")
+    b = embeddings.shape[0]
+    for name, t in (("state", state), ("sentence_id", sentence_id), ("speaker_id", speaker_id)):
+        if t.shape != (b,) or t.dtype != torch.long:
+            raise ValueError(f"{name} must be an int64 tensor of shape ({b},)")
+    if state_available.shape != (b,) or state_available.dtype != torch.bool:
+        raise ValueError(f"state_available must be a bool tensor of shape ({b},)")
+    if not bool(torch.isfinite(embeddings).all()):
+        raise ValueError("embeddings contain NaN or inf")
+
+    lab = state_available
+    eye = torch.eye(b, dtype=torch.bool, device=embeddings.device)
+    pair = lab[:, None] & lab[None, :] & ~eye
+    same_state = state[:, None] == state[None, :]
+    same_sent = (sentence_id[:, None] == sentence_id[None, :]) & (sentence_id[:, None] >= 0)
+    same_spk = (speaker_id[:, None] == speaker_id[None, :]) & (speaker_id[:, None] >= 0)
+    pos = pair & same_state & ~(same_sent & same_spk)
+    neg = pair & ~same_state
+    hard = neg & same_sent
+    valid = lab & pos.any(dim=1)
+    n = int(valid.sum())
+    zero_per = torch.zeros(b, dtype=embeddings.dtype, device=embeddings.device)
+    if n == 0:
+        return ContrastiveResult(_graph_zero(embeddings), False, 0, zero_per, valid)
+
+    z = F.normalize(embeddings.double(), dim=1, eps=eps)
+    logits = (z @ z.T) * (1.0 / tau)
+    log_w = torch.where(hard, torch.full_like(logits, math.log(w_hard)), torch.zeros_like(logits))
+    denom_logits = torch.where(pos | neg, logits + log_w, torch.full_like(logits, -math.inf))
+    lse = torch.logsumexp(denom_logits[valid], dim=1)  # every valid row has >= 1 positive
+    pos_v = pos[valid]
+    log_prob = torch.where(pos_v, logits[valid] - lse[:, None], torch.zeros_like(lse[:, None]).expand_as(pos_v))
+    per = -log_prob.sum(dim=1) / pos_v.sum(dim=1)
+    loss = per.mean().to(embeddings.dtype)
+    if not bool(torch.isfinite(loss)):
+        raise FloatingPointError("contrastive loss is not finite")
+    per_anchor = zero_per.clone()
+    per_anchor[valid] = per.detach().to(embeddings.dtype)
+    return ContrastiveResult(loss, True, n, per_anchor, valid)
+
+
+class ContrastiveLoss(nn.Module):
+    """Holds the contrastive settings from configs/train.yaml (``contrastive`` block). TRAINING ONLY."""
+
+    def __init__(self, temperature: float, hard_negative_weight: float) -> None:
+        super().__init__()
+        self.temperature = _check_temperature(temperature)
+        self.hard_negative_weight = _check_hard_weight(hard_negative_weight)
+
+    @classmethod
+    def from_train_yaml(cls, cfg: Mapping[str, Any]) -> ContrastiveLoss:
+        c = cfg.get("contrastive") or {}
+        missing = [f"contrastive.{k}" for k in ("temperature", "hard_negative_weight") if c.get(k) is None]
+        if missing:
+            raise LossConfigError(f"train.yaml: {', '.join(missing)} must be set (currently null)")
+        return cls(c["temperature"], c["hard_negative_weight"])
+
+    def forward(
+        self, embeddings: torch.Tensor, state: torch.Tensor, state_available: torch.Tensor,
+        sentence_id: torch.Tensor, speaker_id: torch.Tensor,
+    ) -> ContrastiveResult:
+        return supervised_contrastive_loss(embeddings, state, state_available, sentence_id, speaker_id,
+                                           self.temperature, self.hard_negative_weight)
 
 
 def _check_labels(labels: Labels, num_states: int) -> None:

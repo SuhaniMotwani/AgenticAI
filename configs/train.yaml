@@ -47,16 +47,22 @@ state_class_weights: null     # list, one weight per state (length = model.yaml 
 distress_pos_weight: null     # positive-class weight for the distress BCE (proxy label)
 
 # Gradient-reversal lambda schedule (spec: gradual ramp, PROJECT_GUIDE 3.3)
+# Read by models/adversaries.py (GRLSchedule). lambda is per optimizer step and always >= 0.
 grl_schedule:
-  type: null
-  lambda_max: null
-  warmup_epochs: null
+  shape: null                 # one of: constant | linear  (constant: lambda_end at every step)
+  lambda_start: null          # linear only: lambda at step 0
+  lambda_end: null            # lambda after the ramp (constant: at every step)
+  ramp_steps: null            # linear only: optimizer steps from lambda_start to lambda_end
 
-# Supervised-contrastive loss on matched-text batches (P4.6)
+# Supervised-contrastive loss on matched-text batches (P4.6). Loss: models/losses.py
+# (supervised_contrastive_loss); sampler: training/datasets.py (MatchedTextBatchSampler).
+# Its weight in the total is loss_weights.contrastive above.
 contrastive:
-  temperature: null
-  sentences_per_batch: null
-  affects_per_sentence: null
+  temperature: null           # finite, > 0
+  hard_negative_weight: null  # weight of a different-state negative with the SAME sentence (1 = no extra weight); > 0
+  sentences_per_batch: null   # sampler: sentences per batch
+  affects_per_sentence: null  # sampler: states per sentence (>= 2, so every batch has same-sentence negatives)
+  clips_per_affect: null      # sampler: clips per (sentence, state) cell, distinct speakers first
 
 # On-the-fly telephony augmentation; parameters live in configs/telephony.yaml
 augmentation:

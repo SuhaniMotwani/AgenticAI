@@ -8,6 +8,14 @@ Output ranges (tested):
     arousal, valence  in [-1, 1]  (tanh)
     state_probs       rows sum to 1 (softmax of state_logits)
     distress_prob     in [0, 1]   (sigmoid of distress_logit)
+
+Design choices NOT stated in the Round 1 abstract (made in P4.4; open to review):
+    - Each head is a single Linear layer on the shared hidden layer of models/fusion.py,
+      which sits after LayerNorm + GELU + dropout on each branch projection.
+    - Heads return logits for the states and distress; probabilities are computed on request.
+    - The heads themselves do not validate input. ``FusionModel.forward`` raises on
+      non-finite input or a non-finite score; the CALLER must map that error to the safety
+      FSM's safe branch (P5.3).
 """
 
 from __future__ import annotations

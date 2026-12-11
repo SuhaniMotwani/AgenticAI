@@ -13,10 +13,19 @@ Dimensions (B = batch, all from configs/model.yaml):
     trunk   Linear(P_a + P_b -> H) + GELU + Dropout               H = fusion.hidden_dim
     heads   arousal (B,), valence (B,), state_logits (B, S), distress_logit (B,)   S = heads.num_states
 
+Design choices NOT stated in the Round 1 abstract (made in P4.4; open to review):
+    - LayerNorm then GELU after each branch projection (LayerNorm keeps the representation
+      bounded for very large finite inputs).
+    - Dropout after each projection and after the shared layer (rate = fusion.dropout).
+    - One shared hidden layer (the trunk) between the concatenation and the heads.
+    - Branch B also receives the missing flags and the voiced flag as 0/1 inputs.
+    - Non-finite input (NaN/inf in emb_a, or in z where not flagged missing) raises
+      ValueError, and a non-finite score raises FloatingPointError: the model never returns
+      NaN/inf. The CALLER must map such an error to the safety FSM's safe branch (P5.3).
+
 Missing values are replaced with exactly 0 by ``torch.where`` BEFORE any arithmetic, so the
-value stored at a missing position (0.0, NaN, anything) cannot change the output. The
-LayerNorm after each projection keeps the representation bounded for very large (finite)
-inputs. The model returns scores only and never returns non-finite values (it raises).
+value stored at a missing position (0.0, NaN, anything) cannot change the output. The model
+returns scores only and does not choose actions.
 Content-blind: no ASR, no text; training-only parts (adversaries, contrastive) are not here.
 """
 
@@ -143,14 +152,21 @@ class FusionModel(nn.Module):
         b = self.proj_b(branch_b_vector(z, missing, voiced))
         return self.trunk(torch.cat([a, b], dim=-1))
 
+    def fuse_and_score(
+        self, emb_a: torch.Tensor, z: torch.Tensor, missing: torch.Tensor, voiced: torch.Tensor
+    ) -> tuple[torch.Tensor, HeadOutputs]:
+        """Shared representation AND scores from one pass (training uses ``h`` for adversaries)."""
+        h = self.fuse(emb_a, z, missing, voiced)
+        out = self.heads(h)
+        if not out.all_finite():
+            raise FloatingPointError("model produced a non-finite score")
+        return h, out
+
     def forward(
         self, emb_a: torch.Tensor, z: torch.Tensor, missing: torch.Tensor, voiced: torch.Tensor
     ) -> HeadOutputs:
         """Scores for a batch of windows. Raises instead of returning non-finite values."""
-        out = self.heads(self.fuse(emb_a, z, missing, voiced))
-        if not out.all_finite():
-            raise FloatingPointError("model produced a non-finite score")
-        return out
+        return self.fuse_and_score(emb_a, z, missing, voiced)[1]
 
     def _check(self, emb_a: torch.Tensor, z: torch.Tensor, missing: torch.Tensor, voiced: torch.Tensor) -> None:
         c = self.config

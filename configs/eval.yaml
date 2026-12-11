@@ -14,3 +14,11 @@ bootstrap:
   n_resamples: null           # number of bootstrap resamples
   confidence: null            # e.g. 0.95 for a 95% interval
   resample_by: null           # one of: clip | speaker (speaker = cluster bootstrap; respects speaker-independence)
+
+# Post-hoc leakage probes on FROZEN features (eval/probes.py). Logistic regression,
+# fitted on the TRAIN indices only; score = UAR (balanced accuracy), read against chance.
+probes:
+  seed: null
+  C: null                     # inverse L2 regularisation strength (> 0)
+  max_iter: null              # solver iteration limit
+  speaker_eval_fraction: null # within-speaker split: share of each speaker's utterances held out, in (0, 1)

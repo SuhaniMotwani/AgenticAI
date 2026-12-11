@@ -56,31 +56,39 @@ fusion:
   hidden_dim: null
   dropout: null               # in [0, 1)
 
+# Head output types are fixed in models/heads.py, not configured here:
+#   arousal, valence: tanh in [-1, 1], CCC loss (spec)
+#   distress: sigmoid, calibrated on validation only (spec; calibration is training/calibrate.py)
 heads:
-  arousal: null               # spec: tanh output in [-1, 1], CCC loss
-  valence: null               # spec: tanh output in [-1, 1], CCC loss
   num_states: null            # spec: "seven discrete states" unless merged (D4); must equal len(target_states) in states_mapping.yaml
-  distress: null              # spec: sigmoid, calibrated on validation only
 
 # TRAINING ONLY: gradient-reversal adversaries (models/adversaries.py).
 # Inference code must not import these. Loss weights / lambda schedule are in train.yaml.
+# Output sizes come EITHER from label_space_path (JSON from adversaries.LabelSpace.save, built
+# on the TRAINING split only; keep it under data/) OR from the inline sizes below, not both.
+# Speakers not in the training split are masked, never given a new class.
 adversaries:
+  label_space_path: null
   lexical:
     enabled: null
     target: null              # one of: word_bag | phoneme_bag (pseudo-labels from Whisper, offline)
-    vocab_top_k: null         # size of the word-bag vocabulary (P4.0)
+    vocab_top_k: null         # size of the word/phoneme-bag vocabulary, top-k by TRAIN document frequency (P4.0)
     hidden_dim: null
   speaker:
     enabled: null
+    num_classes: null         # inline size; must equal the number of TRAIN speakers
     hidden_dim: null
   gender:
     enabled: null
+    num_classes: null
     hidden_dim: null
   age:
     enabled: null
+    num_classes: null         # number of age bands
     hidden_dim: null
   codec:
     enabled: null
+    num_classes: null         # number of codec/channel conditions
     hidden_dim: null
 
 # Compression for CPU inference (models/distill.py, scripts/export_onnx.py)
