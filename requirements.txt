@@ -1,12 +1,11 @@
 # VAANI-Safe: LAPTOP inference + live demo + tests (CPU). Names only.
 # Training, baselines and offline evaluation (Kaggle) use requirements-offline.txt instead.
-# HUMAN: after the first successful install, pin exact versions (pip freeze) and keep this
-# file reproducible. Target Python 3.10/3.11 (PROJECT_GUIDE Phase 0).
+# HUMAN: after the first successful install, run `pip freeze > requirements-lock.txt` and
+# commit the lock file so the environment is reproducible. Python 3.11 (project decision).
 #
-# SYSTEM INSTALLS (not pip packages; install separately and put on PATH):
+# SYSTEM INSTALL (not a pip package; install separately and put on PATH):
 #   - ffmpeg  (telephony simulation: G.711 / AMR-NB codecs; AMR-NB depends on the build)
-#   - sox     (optional alternative codec tool)
-# scripts/check_env.py (P0.2) verifies both and the available encoders.
+# scripts/check_env.py (P0.2) verifies it and the available encoders.
 #
 # Rule: no ASR / Whisper here. Whisper lives only in requirements-offline.txt.
 
@@ -17,6 +16,7 @@ pandas
 scikit-learn
 pyyaml
 tqdm
+pyarrow              # parquet feature caches (scripts/extract_features.py)
 
 # --- audio ---
 soundfile

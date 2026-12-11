@@ -26,7 +26,9 @@ wavlm:
 
 # Branch B: interpretable acoustic features (features/egemaps.py)
 egemaps:
-  feature_set: null           # spec: eGeMAPS v02 functionals, 88 features (openSMILE)
+  feature_set: null           # spec: eGeMAPS v02, 88 features (openSMILE). features/egemaps.py requires: eGeMAPSv02
+  feature_level: null         # spec: functionals. features/egemaps.py requires: functionals
+  # Window length/hop come from the `window` block above.
   # Reason-code features are configured ONLY in configs/safety.yaml -> reason_codes.features.
 
 # Within-call baselining (features/baseline.py)

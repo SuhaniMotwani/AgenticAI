@@ -7,10 +7,11 @@
 # than Kaggle, install torch + transformers first, matching your CUDA/CPU setup.
 # Do not install sounddevice or streamlit on Kaggle (no microphone / PortAudio, no UI).
 #
-# SYSTEM INSTALLS (not pip packages): ffmpeg (telephony simulation, audio decoding) and
-# optionally sox. scripts/check_env.py (P0.2) verifies them and the available encoders.
+# SYSTEM INSTALL (not a pip package): ffmpeg (telephony simulation, audio decoding).
+# scripts/check_env.py (P0.2) verifies it and the available encoders.
 #
-# HUMAN: pin exact versions after the first successful install.
+# HUMAN: record the Kaggle torch/transformers versions (from check_env) in docs/ASSUMPTIONS.md,
+# and pin exact versions of the packages below after the first successful install.
 
 # --- core ---
 numpy
@@ -19,6 +20,7 @@ pandas
 scikit-learn
 pyyaml
 tqdm
+pyarrow              # parquet feature caches
 
 # --- audio + features ---
 soundfile
@@ -45,4 +47,3 @@ pytest
 
 # --- optional (uncomment if used) ---
 # g2p_en             # phoneme-bag pseudo-labels for English (P4.0); downloads extra data on first use
-# pyarrow            # only if feature caches are written as parquet
