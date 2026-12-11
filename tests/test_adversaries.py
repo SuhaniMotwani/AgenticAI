@@ -322,6 +322,7 @@ INFERENCE_FILES = [
     SRC / "vaani" / "features" / "egemaps.py",
     *sorted((SRC / "vaani" / "safety").glob("*.py")),
     *sorted((SRC / "vaani" / "streaming").glob("*.py")),
+    *sorted((SRC / "vaani" / "audio").glob("*.py")),
     *sorted((SRC / "vaani").glob("__init__.py")),
     *sorted((SRC / "vaani" / "models").glob("__init__.py")),
 ]
@@ -354,19 +355,24 @@ import importlib, pkgutil, sys
 sys.path.insert(0, sys.argv[1])
 mods = ["vaani.models.fusion", "vaani.models.heads", "vaani.models.wavlm_branch",
         "vaani.features.baseline", "vaani.features.egemaps"]
-import vaani.safety, vaani.streaming
-for pkg in (vaani.safety, vaani.streaming):
+import vaani.safety, vaani.streaming, vaani.audio
+for pkg in (vaani.safety, vaani.streaming, vaani.audio):
     mods += [m.name for m in pkgutil.walk_packages(pkg.__path__, pkg.__name__ + ".")]
 for m in mods:
     importlib.import_module(m)
 bad = [m for m in sys.argv[2].split(",") if m in sys.modules]
-print("IMPORTED", len(mods), "BAD", bad)
+# No ASR in the inference path (AGENTS.md rule 3); sounddevice is imported lazily by mic_runner.
+bad += [m for m in sys.modules if "whisper" in m.lower() or m == "sounddevice"]
+print("IMPORTED", sorted(m for m in mods if m.startswith("vaani.streaming.")), "BAD", bad)
 sys.exit(1 if bad else 0)
 """
     r = subprocess.run([sys.executable, "-c", code, str(SRC), ",".join(TRAINING_ONLY_MODULES)],
                        capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "BAD []" in r.stdout
+    # The walk really reached the streaming engine (the test cannot pass vacuously).
+    for name in ("engine", "file_runner", "mic_runner", "sources", "scoring", "aggregation", "torch_adapter"):
+        assert f"'vaani.streaming.{name}'" in r.stdout, r.stdout
 
 
 def test_fusion_state_dict_loads_and_runs_without_adversaries(tmp_path: Path) -> None:

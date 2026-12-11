@@ -11,7 +11,12 @@ Official rule: where something is unspecified, make a reasonable assumption and 
 | A4 | | Telephony is simulated (8 kHz, 300–3,400 Hz, codec, noise) | No real telephony audio | Real lines may differ |
 | A5 | | PTP outcomes (stretch) are simulated | No real payment outcomes | Stretch result is indicative only |
 | A6 | | Borrower and agent are on separate channels in demo calls | Diarisation out of scope | Mono calls not supported unless stated |
-| A7 | | [add more] | | |
+| A7 | 2026-12-12 | Streaming engine: mono input is treated as borrower-only (no agent channel; turns split by borrower silence gaps alone) | No diarisation (see A6) | Turn boundaries on mono calls are approximate; agent speech on a mono line would be scored as borrower |
+| A8 | 2026-12-12 | Streaming engine: silence, bad audio and any per-update error send the FSM its safe-branch input (protective action, state never lowered) | Fail-closed rule (PROJECT_GUIDE 3.4, P5.3) | While the borrower is silent the recommended action in NORMAL is SLOW_EMPATHISE, not CONTINUE |
+| A9 | 2026-12-12 | The FSM receives the smoothed per-update distress probability; per-turn aggregates are reported alongside, not fed to the FSM | safety.yaml says the FSM gets the "already-smoothed probability"; a latch must not wait for a turn to end | Turn-level state is for the UI/report only (human may change this) |
+| A10 | 2026-12-12 | VAD is a placeholder energy threshold (audio/vad.py) until Silero/webrtcvad is chosen | Neither is installed or decided | VAD quality unvalidated; threshold is a config value (null) |
+| A11 | 2026-12-12 | Reason codes use only features on the caller's own baseline (not missing, not on population fallback) | reason_codes.py describes deviations from the caller's baseline | No reason codes during roughly the first min_voiced_s of voiced speech |
+| A12 | | [add more] | | |
 
 ## 2. Declared tools (paid, closed, or AI-assisted)
 | Tool | Used for | In the core solution at inference? |

@@ -1,0 +1,33 @@
+# configs/streaming.yaml: live / file-replay engine (src/vaani/streaming/, prompt P5.3).
+#
+# SKELETON. Every value is a placeholder (null) until a human decides it; the engine
+# REFUSES TO START while a required value is null (fail closed).
+# Other values the engine reads, so they are not repeated here:
+#   configs/model.yaml   window.length_s / window.hop_s (3 s / 1 s, spec), baselining.*
+#   configs/data.yaml    audio.sample_rate_hz (spec: 16 kHz)
+#   configs/safety.yaml  thresholds/handoff (FSM), smoothing.*, audio_quality.*, reason_codes.*,
+#                        audit_log.* (HUMAN-OWNED: never set by an AI agent)
+# Timing is in samples only (no wall clock). No audio is ever written to disk.
+
+channels:
+  borrower_channel: null      # dual-channel input: index (0 or 1) of the borrower channel; the other one is the agent.
+                              # Mono input is treated as BORROWER ONLY (no agent channel, turns split by silence gaps).
+
+vad:
+  method: null                # one of: energy (placeholder in audio/vad.py). PROJECT_GUIDE 3.2 names Silero VAD or
+                              # webrtcvad; neither is implemented yet (human decision, log it in docs/DATA.md)
+  frame_s: null               # energy VAD frame length in seconds
+  threshold_dbfs: null        # energy VAD: frame RMS level (dBFS) at/above which a frame is speech
+  min_voiced_fraction: null   # a window (or a hop, for turn boundaries) counts as speech if at least this
+                              # fraction of its samples is voiced, in (0, 1]
+
+audio_quality:
+  clip_level: null            # |sample| >= clip_level counts as clipped (float audio in [-1, 1]); the ratio limit
+                              # itself is configs/safety.yaml audio_quality.clipping_ratio_max
+
+model:
+  confidence: null            # how FSMInput.confidence is computed from the scores. one of: max_state_prob
+
+turns:
+  gap_s: null                 # borrower silence of at least this many seconds ends a turn (segment-gap threshold)
+  aggregation: null           # one of: mean | max. spec: "aggregate by mean probability" (PROJECT_GUIDE 3.2 row 7)

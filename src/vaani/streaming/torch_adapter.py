@@ -1,0 +1,80 @@
+"""PyTorch adapter: WavLM branch + FusionModel behind the engine's ScoringModel interface.
+
+Inference only. Imports nothing training-only (no adversaries, losses, probes, Whisper/ASR).
+
+Notes / limits (human decisions, see the P5.3 report):
+- The waveform goes to the WavLM branch exactly as received (float32, no extra
+  normalisation). It must match whatever preprocessing training used.
+- ``distress_prob`` is the sigmoid of the distress head. Calibration (P4.8) is applied only
+  if a ``distress_calibration`` callable is given; otherwise the value is UNCALIBRATED.
+- The modules are put in eval mode and run under ``torch.inference_mode``.
+"""
+
+from __future__ import annotations
+
+from typing import Callable, Sequence
+
+import numpy as np
+import torch
+from numpy.typing import NDArray
+
+from vaani.models.fusion import FusionModel
+from vaani.models.wavlm_branch import WavLMBranch
+from vaani.streaming.scoring import Scores
+
+
+class TorchFusionAdapter:
+    """Score one window with ``WavLMBranch`` (Branch A) and ``FusionModel`` (fusion + heads)."""
+
+    def __init__(
+        self,
+        wavlm: WavLMBranch,
+        fusion: FusionModel,
+        state_names: Sequence[str],
+        distress_calibration: Callable[[float], float] | None = None,
+    ) -> None:
+        """Args:
+            wavlm: Branch A (truncated WavLM + layer weights + pooling).
+            fusion: Fusion model with the four heads.
+            state_names: Discrete-state names in head order (length = num_states).
+            distress_calibration: Optional map raw probability -> calibrated probability (P4.8).
+        """
+        names = tuple(state_names)
+        if len(names) != fusion.config.num_states or len(set(names)) != len(names):
+            raise ValueError("state_names must be unique and match fusion.config.num_states")
+        self.wavlm = wavlm.eval()
+        self.fusion = fusion.eval()
+        self.state_names: tuple[str, ...] = names
+        self._calibrate = distress_calibration
+
+    def score(
+        self,
+        audio: NDArray[np.float32],
+        sample_rate: int,
+        z: NDArray[np.float64],
+        missing: NDArray[np.bool_],
+        voiced: bool,
+    ) -> Scores:
+        """One window -> Scores. Raises on bad input or non-finite output (engine -> safe branch)."""
+        x = np.asarray(audio, dtype=np.float32)
+        if x.ndim != 1 or not np.all(np.isfinite(x)):
+            raise ValueError("audio must be a finite 1-D window")
+        with torch.inference_mode():
+            emb = self.wavlm(torch.from_numpy(x.copy()).unsqueeze(0))
+            out = self.fusion(
+                emb,
+                torch.as_tensor(np.asarray(z, dtype=np.float32)).unsqueeze(0),
+                torch.as_tensor(np.asarray(missing, dtype=bool)).unsqueeze(0),
+                torch.tensor([bool(voiced)]),
+            )
+            probs = out.state_probs[0].tolist()
+            distress = float(out.distress_prob[0])
+            arousal, valence = float(out.arousal[0]), float(out.valence[0])
+        if self._calibrate is not None:
+            distress = float(self._calibrate(distress))
+        return Scores(
+            arousal=arousal,
+            valence=valence,
+            state_probs=dict(zip(self.state_names, probs)),
+            distress_prob=distress,
+        )
