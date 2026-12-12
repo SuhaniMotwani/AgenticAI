@@ -1,16 +1,16 @@
 # configs/data.yaml: dataset selection, paths, splits, subgroup attributes.
 #
 # Values marked "HUMAN-SET" were filled by the human (2026-12-12). Everything still null is a
-# decision that has NOT been made yet (mostly the P1.4 split settings and later datasets).
+# decision that has NOT been made yet (later datasets, cross-corpus hold-out, the freeze flag).
 # Where PROJECT_GUIDE.md / the brief already states a value, the comment says "spec:" and
 # cites it. Comments starting "e.g." are illustrations, not decisions.
 #
-# Decisions mirrored here: D1 (dataset set), D8 (Indian languages). Record them first in
-# docs/DATA.md; a dataset is registered there (licence verified on its official page)
+# Decisions mirrored here: D1 (dataset set), S1 (split settings), D8 (Indian languages). Record them
+# first in docs/DATA.md; a dataset is registered there (licence verified on its official page)
 # BEFORE it is enabled here.
 # All paths point under data/, which is git-ignored. No data in the repo.
 
-seed: null                    # split seed. Set once; splits are FROZEN after human review (PROJECT_GUIDE 2.5)
+seed: 1234                    # HUMAN-SET (decision S1): split seed. Set once; splits are FROZEN after human review (PROJECT_GUIDE 2.5)
 
 paths:
   raw_dir: data/raw                       # HUMAN-SET: downloaded public datasets (humans download)
@@ -78,16 +78,16 @@ languages: null               # D8: e.g. [en-IN, hi] plus any second Indian lang
 splits:
   # Hard rule (not configurable): no speaker appears in more than one partition.
   fractions:
-    train: null               # P1.4 decision (e.g. 0.70)
-    val: null                 # P1.4 decision (e.g. 0.15)
-    test: null                # P1.4 decision (e.g. 0.15)
-  stratify_by: null           # P1.4: e.g. [gender, age_band] where available
-  cross_corpus_holdout: null  # list of dataset keys kept entirely out of train/val
-  frozen: null                # a HUMAN sets this after review; sign-off in docs/DEVIATIONS_FROM_ABSTRACT.md
+    train: 0.70               # HUMAN-SET (decision S1)
+    val: 0.15                 # HUMAN-SET (decision S1)
+    test: 0.15                # HUMAN-SET (decision S1)
+  stratify_by: [gender]       # HUMAN-SET (decision S1). Age band is reported, not stratified (few speakers per band)
+  cross_corpus_holdout: null  # list of dataset keys kept entirely out of train/val. null = none yet (TESS not downloaded)
+  frozen: true                # HUMAN-SET (2026-12-12): splits reviewed and frozen; SHA-256 values in docs/DATA.md section 4. make_splits.py now refuses to run, even with --force. To change anything, a human must set this back to null first and re-record the hashes
 
 # Subgroup attributes: used ONLY for fairness reporting and adversarial de-biasing,
 # never as model inputs at inference (PROJECT_GUIDE 2.2).
 subgroups:
-  attributes: null            # spec: gender, age band, region/language (brief, success metrics)
-  age_band_edges: null        # band boundaries in years; human decides
-  min_group_n: null           # groups smaller than this are flagged, not reported as gaps (P7.3)
+  attributes: [gender, age_band, language]   # HUMAN-SET, spec: gender, age band, region/language (brief, success metrics)
+  age_band_edges: [30, 50]    # HUMAN-SET: bands <30, 30-49, >=50 years (CREMA-D only; RAVDESS has no age)
+  min_group_n: 5              # HUMAN-SET: groups with fewer than 5 speakers are flagged, not reported as gaps (P7.3)

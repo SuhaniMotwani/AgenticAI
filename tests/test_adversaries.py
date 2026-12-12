@@ -337,7 +337,7 @@ TRAINING_ONLY_NAMES = ("adversaries", "probes", "losses", "training", "datasets"
                        "vaani.data", "loaders")
 TRAINING_ONLY_MODULES = ("vaani.models.adversaries", "vaani.eval.probes", "vaani.models.losses",
                          "vaani.training.datasets", "vaani.training.objective", "vaani.training.labels",
-                         "vaani.data", "vaani.data.loaders", "vaani.data.tables")
+                         "vaani.data", "vaani.data.loaders", "vaani.data.tables", "vaani.data.splits")
 
 
 def test_training_only_module_names_are_real() -> None:
