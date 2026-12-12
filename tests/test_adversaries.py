@@ -7,6 +7,7 @@ ln2 = 0.693147, ln3 = 1.098612.
 from __future__ import annotations
 
 import ast
+import copy
 import math
 import subprocess
 import sys
@@ -202,11 +203,39 @@ def test_specs_rules() -> None:
                                          "gender": {"enabled": True, "num_classes": 2, "hidden_dim": 2}}})
     ok = adversary_specs({"adversaries": {**base, "gender": {"enabled": True, "num_classes": 2, "hidden_dim": 3}}})
     assert ok == {"gender": HeadSpec(2, 3)}
-    cfg = yaml.safe_load((REPO / "configs" / "model.yaml").read_text(encoding="utf-8"))
-    with pytest.raises(AdversaryConfigError):
-        adversary_specs(cfg)  # every enabled flag is still null
     with pytest.raises(AdversaryConfigError, match="adv_gender"):
         adversary_weights({"loss_weights": {"adv_gender": None}}, ["gender"])
+
+
+def real_model_yaml() -> dict[str, Any]:
+    return yaml.safe_load((REPO / "configs" / "model.yaml").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("head,key,match", [
+    (head, "enabled", "enabled must be true or false") for head in A.ADV_HEADS
+] + [
+    (head, "num_classes", "num_classes or label_space_path must be set") for head in ("speaker", "gender", "age", "codec")
+] + [
+    (head, "hidden_dim", "hidden_dim must be set") for head in ("speaker", "gender", "age", "codec")
+])
+def test_real_adversaries_block_refuses_when_a_value_is_nulled(head: str, key: str, match: str) -> None:
+    """Null-refusal tested on an IN-MEMORY copy of the real adversaries block (the file is not touched)."""
+    cfg = copy.deepcopy(real_model_yaml())
+    cfg["adversaries"][head][key] = None
+    with pytest.raises(AdversaryConfigError, match=match):
+        adversary_specs(cfg)
+
+
+def test_real_adversaries_block_loads_with_expected_heads() -> None:
+    """The filled configs/model.yaml: speaker, gender, age, codec enabled; lexical disabled."""
+    cfg = real_model_yaml()
+    adv = cfg["adversaries"]
+    assert adv["label_space_path"] is None  # inline sizes are used; the file keeps this null on purpose
+    specs = adversary_specs(cfg)
+    assert set(specs) == {"speaker", "gender", "age", "codec"}
+    assert adv["lexical"]["enabled"] is False and "lexical" not in specs
+    for name, spec in specs.items():  # sizes come from the file itself, not from this test
+        assert spec == HeadSpec(adv[name]["num_classes"], adv[name]["hidden_dim"])
 
 
 # ======================================================================== masked adversary losses
@@ -337,7 +366,7 @@ TRAINING_ONLY_NAMES = ("adversaries", "probes", "losses", "training", "datasets"
                        "vaani.data", "loaders")
 TRAINING_ONLY_MODULES = ("vaani.models.adversaries", "vaani.eval.probes", "vaani.models.losses",
                          "vaani.training.datasets", "vaani.training.objective", "vaani.training.labels",
-                         "vaani.training.pipeline",
+                         "vaani.training.pipeline", "vaani.training.feature_provider",
                          "vaani.data", "vaani.data.loaders", "vaani.data.tables", "vaani.data.splits")
 
 

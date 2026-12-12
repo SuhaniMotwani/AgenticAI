@@ -290,6 +290,31 @@ def test_augmentation_only_on_train(tmp_path: Path) -> None:
         assert torch.equal(b.adversary.available["codec"], per_window)
 
 
+class AudioProvider:
+    """needs_audio provider: z = (sum of |audio| it was given, number of real samples)."""
+
+    needs_audio = True
+
+    def __call__(self, clip: dict[str, Any], windows: Any, *, audio: np.ndarray, mask: np.ndarray) -> BranchB:
+        n = len(windows)
+        assert audio.shape == mask.shape == (n, 3000) and mask.dtype == bool
+        z = np.stack([np.abs(audio).sum(1), mask.sum(1)], axis=1).astype(np.float32)
+        return BranchB(z, np.zeros((n, 2), dtype=bool), np.ones(n, dtype=bool))
+
+
+def test_audio_feature_provider_sees_the_same_augmented_audio_as_the_model(tmp_path: Path) -> None:
+    t = fake_table()
+    write_splits(tmp_path / "splits", t)
+    pipe = TrainingPipeline(t, tmp_path / "splits", settings(), features=AudioProvider(), waveforms=wave,
+                            augmenter=FakeAugmenter(), codec_classes=("g711_alaw", "g711_mulaw"))
+    batches = list(pipe.batches("train")) + list(pipe.batches("val"))
+    assert any(any(b.augmented) for b in batches)  # FakeAugmenter halves the audio
+    for b in batches:
+        # sum |x| of a 0.1-amplitude sine is ~190 per full window; halving by the augmenter is easy to see
+        assert torch.allclose(b.inputs["z"][:, 0], b.inputs["waveform"].abs().sum(1), rtol=1e-4)
+        assert torch.equal(b.inputs["z"][:, 1], b.inputs["waveform_mask"].sum(1).float())
+
+
 def test_augmentation_probability_zero_and_null(tmp_path: Path) -> None:
     aug = FakeAugmenter()
     pipe = build(tmp_path, settings(telephony__apply__train_augmentation_prob=0.0), augmenter=aug)

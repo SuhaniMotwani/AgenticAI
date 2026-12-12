@@ -41,7 +41,9 @@ Windows (:func:`window_specs`): starts 0, hop, 2*hop, ... exactly as eGeMAPS win
 window starts at the next hop and is zero-padded to the window length; a clip shorter than one
 window is one padded window. ``waveform_mask`` is True on real samples, so the end of a clip is
 never dropped. The feature provider gets the same window specs (a window the eGeMAPS cache does
-not have must come back with ``missing=True``).
+not have must come back with ``missing=True``). A provider with ``needs_audio = True`` (e.g.
+src/vaani/training/feature_provider.py) is also given the framed window audio and mask, after
+augmentation, so Branch B is computed from exactly the audio Branch A sees.
 
 Batches:
 - TRAIN: the matched-text sampler's batches for (run seed, epoch), then the training clips the
@@ -396,6 +398,19 @@ class FeatureProvider(Protocol):
     def __call__(self, clip: Mapping[str, Any], windows: Sequence[WindowSpec]) -> BranchB: ...
 
 
+class AudioFeatureProvider(Protocol):
+    """Branch B computed from the window audio the model sees (after any telephony augmentation).
+
+    A provider with ``needs_audio = True`` is also given the framed windows: ``audio`` (W, window)
+    float32, zero-padded, and ``mask`` (W, window) bool, True on real samples (see :func:`frame`).
+    """
+
+    needs_audio: bool
+
+    def __call__(self, clip: Mapping[str, Any], windows: Sequence[WindowSpec], *,
+                 audio: np.ndarray, mask: np.ndarray) -> BranchB: ...
+
+
 class WaveformProvider(Protocol):
     """Mono float audio at ``audio.sample_rate_hz`` for one clip row."""
 
@@ -485,7 +500,8 @@ class TrainingPipeline:
     """Splits + labelled table -> deterministic batches (see the module docstring)."""
 
     def __init__(self, table: pd.DataFrame, splits_dir: Path, settings: PipelineSettings, *,
-                 features: FeatureProvider, waveforms: WaveformProvider, augmenter: Augmenter | None = None,
+                 features: FeatureProvider | AudioFeatureProvider, waveforms: WaveformProvider,
+                 augmenter: Augmenter | None = None,
                  codec_classes: Sequence[str] | None = None, lexical_provider: Any = None) -> None:
         if lexical_provider is not None:
             raise NotImplementedError("lexical (word/phoneme-bag) adversary targets are built in a later prompt")
@@ -505,7 +521,8 @@ class TrainingPipeline:
         )
 
     @classmethod
-    def from_root(cls, root: Path, seed: int, *, features: FeatureProvider, waveforms: WaveformProvider | None = None,
+    def from_root(cls, root: Path, seed: int, *, features: FeatureProvider | AudioFeatureProvider,
+                  waveforms: WaveformProvider | None = None,
                   augmenter: Augmenter | None = None, codec_classes: Sequence[str] | None = None,
                   configs_dir: Path | None = None) -> TrainingPipeline:
         """Read configs/, data/processed/metadata_labelled.csv and data/splits/ under ``root``."""
@@ -571,7 +588,10 @@ class TrainingPipeline:
             augmented.append(aug)
             specs = window_specs(audio.shape[0], win, hop, s.sample_rate_hz)
             w, m = frame(audio, specs, win)
-            feats = self.features(row, specs)
+            if getattr(self.features, "needs_audio", False) is True:  # on-the-fly provider: same audio as the model
+                feats = self.features(row, specs, audio=w, mask=m)
+            else:
+                feats = self.features(row, specs)
             n = len(specs)
             if feats.z.shape[0] != n or feats.missing.shape != feats.z.shape or feats.voiced.shape != (n,):
                 raise PipelineError(f"feature provider returned wrong shapes for clip {row['clip_id']!r}")

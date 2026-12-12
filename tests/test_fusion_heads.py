@@ -1,6 +1,6 @@
 """Tests for src/vaani/models/fusion.py and heads.py on tiny tensors (no data, no downloads).
 
-Tiny config (TEST VALUES ONLY; the real sizes are null in configs/model.yaml):
+Tiny config (TEST VALUES ONLY; the real sizes in configs/model.yaml are checked separately):
     D_a = 6 (Branch A), F = 4 (Branch B features) -> Branch B vector 2*4 + 1 = 9
     P_a = 5, P_b = 3, concat = 8, H = 7, S = 7 states, dropout 0.0, seed 0
 """
@@ -8,6 +8,7 @@ Tiny config (TEST VALUES ONLY; the real sizes are null in configs/model.yaml):
 from __future__ import annotations
 
 import ast
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -190,11 +191,44 @@ def test_seeded_init_is_deterministic_and_leaves_global_rng_alone() -> None:
     assert not torch.equal(a.proj_a[0].weight, c.proj_a[0].weight)
 
 
-def test_current_model_yaml_needs_human_values() -> None:
-    cfg = yaml.safe_load((REPO / "configs" / "model.yaml").read_text(encoding="utf-8"))
-    assert "input_dim_b" in cfg["fusion"]
-    with pytest.raises(FusionConfigError, match="must be set"):
+def real_yaml(name: str) -> dict[str, Any]:
+    return yaml.safe_load((REPO / "configs" / name).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("path", [
+    ("fusion", "input_dim_b"), ("fusion", "proj_dim_a"), ("fusion", "proj_dim_b"), ("fusion", "hidden_dim"),
+    ("fusion", "dropout"), ("wavlm", "embedding_dim"), ("heads", "num_states"),
+])
+def test_model_yaml_copy_with_null_value_is_refused(path: tuple[str, str]) -> None:
+    """Null-refusal tested on an IN-MEMORY copy of the real model.yaml (the file is not touched)."""
+    cfg = copy.deepcopy(real_yaml("model.yaml"))
+    block, key = path
+    assert key in cfg[block]
+    cfg[block][key] = None
+    with pytest.raises(FusionConfigError, match=rf"{block}\.{key} must be set"):
         FusionConfig.from_model_yaml(cfg)
+
+
+def test_real_model_yaml_fusion_block_is_filled_and_consistent() -> None:
+    cfg = real_yaml("model.yaml")
+    for key in ("input_dim_b", "proj_dim_a", "proj_dim_b", "hidden_dim", "dropout"):
+        assert cfg["fusion"][key] is not None, f"fusion.{key} is null"
+    c = FusionConfig.from_model_yaml(cfg)
+    # Branch A input = wavlm.embedding_dim; Branch B input = 2F + 1
+    assert c.input_dim_a == cfg["wavlm"]["embedding_dim"]
+    assert c.input_dim_b == cfg["fusion"]["input_dim_b"]
+    assert c.branch_b_in_dim == 2 * cfg["fusion"]["input_dim_b"] + 1
+    # heads.num_states must equal len(target_states) in states_mapping.yaml
+    assert c.num_states == cfg["heads"]["num_states"] == len(real_yaml("states_mapping.yaml")["target_states"])
+    # mean_std pooling concatenates mean and std, so the embedding size must be even
+    assert cfg["wavlm"]["pooling"] == "mean_std" and c.input_dim_a % 2 == 0
+    # the real sizes build a model whose outputs have the configured shapes (random weights, no data)
+    m = FusionModel(c).eval()
+    g = torch.Generator().manual_seed(0)
+    emb = torch.randn(2, c.input_dim_a, generator=g)
+    z = torch.randn(2, c.input_dim_b, generator=g)
+    out = m(emb, z, torch.zeros(2, c.input_dim_b, dtype=torch.bool), torch.ones(2, dtype=torch.bool))
+    assert_valid(out, 2, s=c.num_states)
 
 
 def test_from_model_yaml_dict() -> None:

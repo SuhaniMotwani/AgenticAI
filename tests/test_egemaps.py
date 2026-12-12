@@ -157,11 +157,20 @@ def test_config_refuses_bad_values(raw: dict) -> None:
         EgemapsConfig.from_model_yaml(raw)
 
 
-def test_live_model_config_refuses_while_feature_set_null() -> None:
+def test_live_model_config_loads_filled_values() -> None:
+    """The filled configs/model.yaml loads, with the window taken from its `window` block."""
     raw = yaml.safe_load((REPO_ROOT / "configs" / "model.yaml").read_text(encoding="utf-8"))
-    if raw["egemaps"]["feature_set"] is not None:
-        pytest.skip("feature_set has been set")
-    with pytest.raises(EgemapsConfigError):
+    cfg = EgemapsConfig.from_model_yaml(raw)
+    assert (cfg.window_s, cfg.hop_s) == (raw["window"]["length_s"], raw["window"]["hop_s"])
+
+
+@pytest.mark.parametrize("block,key", [("egemaps", "feature_set"), ("egemaps", "feature_level"),
+                                       ("window", "length_s"), ("window", "hop_s")])
+def test_live_model_config_copy_refuses_null(block: str, key: str) -> None:
+    """Null-refusal tested on an IN-MEMORY copy of the real model.yaml (the file is not touched)."""
+    raw = yaml.safe_load((REPO_ROOT / "configs" / "model.yaml").read_text(encoding="utf-8"))
+    raw[block][key] = None
+    with pytest.raises(EgemapsConfigError, match=key):
         EgemapsConfig.from_model_yaml(raw)
 
 

@@ -1,13 +1,13 @@
 # configs/model.yaml: architecture of the inference model and training-only heads.
 #
-# SKELETON. Every value is a placeholder (null) until a human decides it.
+# Filled 2026-12-13 (HUMAN-SET values; see docs/ASSUMPTIONS.md). Still null on purpose: adversaries.label_space_path, distillation, export.
 # "spec:" comments cite PROJECT_GUIDE.md Section 3 / the Round 1 abstract; a human copies
 # them in. Decisions mirrored here: D6 (what baselining applies to), D7 (student size).
 #
 # Hard rule: no ASR / Whisper / lexical encoder anywhere in the inference path
 # (PROJECT_GUIDE 2.4). The `adversaries` block is TRAINING ONLY.
 
-seed: null                    # model init seed (training seeds live in train.yaml)
+seed: 42                    # model init seed (training seeds live in train.yaml)
 
 window:
   length_s: 3                 # spec: 3 s window (Round 1 abstract, Section 3 "Perception")
@@ -20,16 +20,16 @@ wavlm:
                               # models/wavlm_branch.py requires run_up_to_layer == max(use_layers)
   use_layers: [3, 4, 5, 6, 7, 8]  # spec: layers 3-8 (Round 1 abstract); confirmed by the probing figure (P4.1).
                                   # 1-indexed transformer layers = HF hidden_states[i] (index 0 is the pre-transformer embedding)
-  layer_weighting: null       # spec: learnable softmax-weighted sum. models/wavlm_branch.py requires: softmax
-  pooling: null               # one of: mean_std | attentive. models/wavlm_branch.py implements only: mean_std
-  freeze_encoder: null        # whether encoder weights are trained or frozen (true/false; required)
-  embedding_dim: null         # with mean_std pooling it must equal 2 * hidden_size (1536 for Base+).
+  layer_weighting: softmax       # spec: learnable softmax-weighted sum. models/wavlm_branch.py requires: softmax
+  pooling: mean_std               # one of: mean_std | attentive. models/wavlm_branch.py implements only: mean_std
+  freeze_encoder: true        # whether encoder weights are trained or frozen (true/false; required)
+  embedding_dim: 1536         # with mean_std pooling it must equal 2 * hidden_size (1536 for Base+).
                               # Optional for wavlm_branch.py (cross-check), REQUIRED by fusion.py (Branch A input size)
 
 # Branch B: interpretable acoustic features (features/egemaps.py)
 egemaps:
-  feature_set: null           # spec: eGeMAPS v02, 88 features (openSMILE). features/egemaps.py requires: eGeMAPSv02
-  feature_level: null         # spec: functionals. features/egemaps.py requires: functionals
+  feature_set: eGeMAPSv02           # spec: eGeMAPS v02, 88 features (openSMILE). features/egemaps.py requires: eGeMAPSv02
+  feature_level: functionals         # spec: functionals. features/egemaps.py requires: functionals
   # Window length/hop come from the `window` block above.
   # Reason-code features are configured ONLY in configs/safety.yaml -> reason_codes.features.
 
@@ -37,30 +37,30 @@ egemaps:
 # One frame = one window; frames arrive every window.hop_s, and each voiced frame counts
 # as hop_s seconds of voiced speech. All counts below are per feature (NaN values do not count).
 baselining:
-  enabled: null
+  enabled: true
   warmup_voiced_s: 10         # spec: "first ~10 s of calm speech" (Round 1 abstract). Exact running stats until then.
-  ema_alpha: null             # slow EMA weight per voiced frame after warm-up, in (0, 1]
-  min_voiced_s: null          # less voiced speech than this -> population-stats fallback (per feature)
-  min_std_ratio: null         # call std < min_std_ratio * population std -> "baseline unreliable" -> fallback (per feature)
-  clip_z: null                # standardised deviations clipped to [-clip_z, clip_z]
-  population_stats_path: null # JSON from PopulationStats.save, computed on the TRAINING split only; put it under data/ (git-ignored)
-  apply_to: null              # D6, decided by ablation: egemaps_only | egemaps_and_embedding
+  ema_alpha: 0.02             # slow EMA weight per voiced frame after warm-up, in (0, 1]
+  min_voiced_s: 3          # less voiced speech than this -> population-stats fallback (per feature)
+  min_std_ratio: 0.1         # call std < min_std_ratio * population std -> "baseline unreliable" -> fallback (per feature)
+  clip_z: 5                # standardised deviations clipped to [-clip_z, clip_z]
+  population_stats_path: data/processed/population_stats_train.json # JSON from PopulationStats.save, computed on the TRAINING split only; put it under data/ (git-ignored)
+  apply_to: egemaps_only              # D6, decided by ablation: egemaps_only | egemaps_and_embedding
 
 # Fusion + output heads (models/fusion.py, models/heads.py)
 # Branch A input size = wavlm.embedding_dim (required here). Branch B input = F baselined
 # deviations + F missing flags + 1 voiced flag = 2F + 1 (see models/fusion.py).
 fusion:
-  input_dim_b: null           # F: number of baselined Branch B features (which eGeMAPS columns: human decision)
-  proj_dim_a: null
-  proj_dim_b: null
-  hidden_dim: null
-  dropout: null               # in [0, 1)
+  input_dim_b: 90           # F: number of baselined Branch B features (which eGeMAPS columns: human decision)
+  proj_dim_a: 256
+  proj_dim_b: 256
+  hidden_dim: 256
+  dropout: 0.2               # in [0, 1)
 
 # Head output types are fixed in models/heads.py, not configured here:
 #   arousal, valence: tanh in [-1, 1], CCC loss (spec)
 #   distress: sigmoid, calibrated on validation only (spec; calibration is training/calibrate.py)
 heads:
-  num_states: null            # spec: "seven discrete states" unless merged (D4); must equal len(target_states) in states_mapping.yaml
+  num_states: 7            # spec: "seven discrete states" unless merged (D4); must equal len(target_states) in states_mapping.yaml
 
 # TRAINING ONLY: gradient-reversal adversaries (models/adversaries.py).
 # Inference code must not import these. Loss weights / lambda schedule are in train.yaml.
@@ -70,26 +70,26 @@ heads:
 adversaries:
   label_space_path: null
   lexical:
-    enabled: null
-    target: null              # one of: word_bag | phoneme_bag (pseudo-labels from Whisper, offline)
-    vocab_top_k: null         # size of the word/phoneme-bag vocabulary, top-k by TRAIN document frequency (P4.0)
-    hidden_dim: null
+    enabled: false
+    target: word_bag              # one of: word_bag | phoneme_bag (pseudo-labels from Whisper, offline)
+    vocab_top_k: 100         # size of the word/phoneme-bag vocabulary, top-k by TRAIN document frequency (P4.0)
+    hidden_dim: 128
   speaker:
-    enabled: null
-    num_classes: null         # inline size; must equal the number of TRAIN speakers
-    hidden_dim: null
+    enabled: true
+    num_classes: 80         # inline size; must equal the number of TRAIN speakers
+    hidden_dim: 128
   gender:
-    enabled: null
-    num_classes: null
-    hidden_dim: null
+    enabled: true
+    num_classes: 2
+    hidden_dim: 128
   age:
-    enabled: null
-    num_classes: null         # number of age bands
-    hidden_dim: null
+    enabled: true
+    num_classes: 3         # number of age bands
+    hidden_dim: 128
   codec:
-    enabled: null
-    num_classes: null         # number of codec/channel conditions
-    hidden_dim: null
+    enabled: true
+    num_classes: 3         # number of codec/channel conditions
+    hidden_dim: 128
 
 # Compression for CPU inference (models/distill.py, scripts/export_onnx.py)
 distillation:

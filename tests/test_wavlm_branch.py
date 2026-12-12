@@ -54,13 +54,13 @@ def yaml_wavlm_block() -> dict[str, Any]:
 
 
 def make_config(**overrides: Any) -> WavLMBranchConfig:
-    """Config with the spec layers from model.yaml and test values for the null keys."""
+    """Config with the spec layers from model.yaml and fixed test values for the other keys."""
     block = yaml_wavlm_block()
     d: dict[str, Any] = {
         "checkpoint": block["checkpoint"],
         "run_up_to_layer": block["run_up_to_layer"],
         "use_layers": block["use_layers"],
-        # TEST VALUES ONLY: these keys are null in model.yaml pending a human decision.
+        # TEST VALUES ONLY (fixed here so these tests do not depend on the human-set values in model.yaml).
         "layer_weighting": "softmax",
         "pooling": "mean_std",
         "freeze_encoder": False,
@@ -236,13 +236,22 @@ def test_required_null_keys_rejected(key: str) -> None:
         WavLMBranchConfig.from_dict(d)
 
 
-def test_current_model_yaml_needs_human_decisions() -> None:
-    """model.yaml leaves layer_weighting/pooling/freeze_encoder null, so loading must fail closed."""
+def test_current_model_yaml_loads_filled_values() -> None:
+    """The filled configs/model.yaml wavlm block loads (config only; nothing is downloaded)."""
     cfg = yaml.safe_load(MODEL_YAML.read_text(encoding="utf-8"))
-    nulls = [k for k in ("layer_weighting", "pooling", "freeze_encoder") if cfg["wavlm"].get(k) is None]
-    if not nulls:
-        pytest.skip("all wavlm keys are set; nothing to check")
-    with pytest.raises(WavLMBranchConfigError):
+    w = cfg["wavlm"]
+    c = WavLMBranchConfig.from_model_yaml(cfg)
+    assert c.use_layers == tuple(w["use_layers"]) and c.run_up_to_layer == max(w["use_layers"])
+    assert (c.layer_weighting, c.pooling, c.freeze_encoder) == (w["layer_weighting"], w["pooling"], w["freeze_encoder"])
+    assert c.embedding_dim == w["embedding_dim"] is not None
+
+
+@pytest.mark.parametrize("key", ["run_up_to_layer", "use_layers", "layer_weighting", "pooling", "freeze_encoder"])
+def test_current_model_yaml_copy_refuses_null(key: str) -> None:
+    """Null-refusal tested on an IN-MEMORY copy of the real model.yaml (the file is not touched)."""
+    cfg = copy.deepcopy(yaml.safe_load(MODEL_YAML.read_text(encoding="utf-8")))
+    cfg["wavlm"][key] = None
+    with pytest.raises(WavLMBranchConfigError, match=key):
         WavLMBranchConfig.from_model_yaml(cfg)
 
 
