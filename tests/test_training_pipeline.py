@@ -443,14 +443,36 @@ def test_conflicting_augmentation_probabilities_are_refused() -> None:
         settings(train__augmentation={"telephony_prob": 0.9})
 
 
-def test_real_configs_report_what_is_missing() -> None:
-    """With the repo's configs (no data read) the pipeline names the null keys."""
+def test_real_configs_load_and_match_the_files() -> None:
+    """The repo's filled configs (no data read) give settings equal to the files' values."""
     cfgs = P.read_configs(ROOT / "configs")
-    seeds = cfgs["train"].get("seeds")
-    try:
-        PipelineSettings.from_configs(seed=(seeds or [0])[0], **cfgs)
-    except PipelineConfigError as exc:
-        assert "currently null" in str(exc) or "must be" in str(exc)
+    t, tel = cfgs["train"], cfgs["telephony"]
+    s = PipelineSettings.from_configs(seed=t["seeds"][0], **cfgs)
+    assert s.seed == t["seeds"][0] and s.class_weighting == t["class_weighting"] and s.batch_size == t["batch_size"]
+    assert s.target_states == tuple(cfgs["states_mapping"]["target_states"])
+    assert s.need_sampler().batch_size == (t["contrastive"]["sentences_per_batch"]
+                                           * t["contrastive"]["affects_per_sentence"]
+                                           * t["contrastive"]["clips_per_affect"])
+    assert s.need_augmentation_prob() == tel["apply"]["train_augmentation_prob"]
+    assert s.sample_rate_hz == cfgs["data"]["audio"]["sample_rate_hz"]
+    assert (s.window_samples, s.hop_samples) == (cfgs["model"]["window"]["length_s"] * s.sample_rate_hz,
+                                                 cfgs["model"]["window"]["hop_s"] * s.sample_rate_hz)
+
+
+@pytest.mark.parametrize("key,match", [
+    ("train__seeds", "train.yaml seeds"),
+    ("data__audio__sample_rate_hz", "data.yaml audio.sample_rate_hz"),
+])
+def test_real_configs_copy_names_a_nulled_key(key: str, match: str) -> None:
+    """Null refusal on an IN-MEMORY copy of the real configs (the files are not touched)."""
+    cfgs = P.read_configs(ROOT / "configs")
+    *parents, last = key.split("__")
+    node: Any = cfgs
+    for p in parents:
+        node = node[p]
+    node[last] = None
+    with pytest.raises(PipelineConfigError, match=match):
+        PipelineSettings.from_configs(seed=42, **cfgs)
 
 
 def test_summary_has_counts_and_no_paths(tmp_path: Path) -> None:

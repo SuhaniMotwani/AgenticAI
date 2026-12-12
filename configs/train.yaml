@@ -1,79 +1,80 @@
 # configs/train.yaml: training loop, losses, schedules, ablations, calibration.
 #
-# SKELETON. Every value is a placeholder (null) until a human decides it.
+# Filled 2026-12-13 (HUMAN-SET values; see docs/ASSUMPTIONS.md). Still null on purpose: calibration.* (P4.8), class_weights_path and state_class_weights (computed from TRAIN by the pipeline).
 # "spec:" comments cite PROJECT_GUIDE.md / docs/ANTIGRAVITY_PROMPTS.md.
 #
 # Hard rules: the TEST split is never read by training, early stopping, calibration or
 # threshold selection (PROJECT_GUIDE 2.5). Whisper runs offline only (pseudo-labels).
 
-seeds: null                   # list of seeds; spec target: 3-5 seeds, report mean and spread (2.5)
+seeds: [42]                   # list of seeds; spec target: 3-5 seeds, report mean and spread (2.5)
 
-device: null                  # cpu | cuda
-num_workers: null
+device: cuda                  # cpu | cuda
+num_workers: 4
 
 optim:
-  optimizer: null
-  lr: null
-  weight_decay: null
-  scheduler: null
-  grad_clip_norm: null
-  mixed_precision: null       # optional (P4.7)
+  optimizer: adamw
+  lr: 0.0003
+  weight_decay: 0.01
+  scheduler: cosine
+  grad_clip_norm: 1.0
+  mixed_precision: true       # optional (P4.7)
 
-batch_size: null
-max_epochs: null
+batch_size: 32
+max_epochs: 30
 
 early_stopping:
-  monitor: null               # a VALIDATION metric, e.g. val CCC arousal/valence or val UAR
-  patience: null
+  monitor: val_selection_score  # mean of val CCC arousal, val CCC valence and val state UAR (validation split only)               # a VALIDATION metric, e.g. val CCC arousal/valence or val UAR
+  patience: 5
+  min_delta: 0.001            # minimum improvement of the monitored score that counts as better
 
 loss_weights:
-  arousal_ccc: null
-  valence_ccc: null
-  state_ce: null
-  distress_bce: null
-  adv_lexical: null
-  adv_speaker: null
-  adv_gender: null
-  adv_age: null
-  adv_codec: null
-  contrastive: null
+  arousal_ccc: 1.0
+  valence_ccc: 1.0
+  state_ce: 1.0
+  distress_bce: 1.0
+  adv_lexical: 0.1
+  adv_speaker: 0.1
+  adv_gender: 0.1
+  adv_age: 0.1
+  adv_codec: 0.1
+  contrastive: 0.2
 
-class_weighting: null         # how state-CE class weights are computed (from TRAIN only)
+class_weighting: inverse_frequency         # how state-CE class weights are computed (from TRAIN only)
 # Weights used by models/losses.py. Set EITHER class_weights_path (JSON written by
 # TrainingWeights.save, computed on the TRAIN split; keep it under data/ or models/) OR both
 # inline values. Never computed from the batch being scored. All must be finite and > 0.
 class_weights_path: null
 state_class_weights: null     # list, one weight per state (length = model.yaml heads.num_states)
-distress_pos_weight: null     # positive-class weight for the distress BCE (proxy label)
+distress_pos_weight: 1.0     # positive-class weight for the distress BCE (proxy label)
 
 # Gradient-reversal lambda schedule (spec: gradual ramp, PROJECT_GUIDE 3.3)
 # Read by models/adversaries.py (GRLSchedule). lambda is per optimizer step and always >= 0.
 grl_schedule:
-  shape: null                 # one of: constant | linear  (constant: lambda_end at every step)
-  lambda_start: null          # linear only: lambda at step 0
-  lambda_end: null            # lambda after the ramp (constant: at every step)
-  ramp_steps: null            # linear only: optimizer steps from lambda_start to lambda_end
+  shape: linear                 # one of: constant | linear  (constant: lambda_end at every step)
+  lambda_start: 0.0          # linear only: lambda at step 0
+  lambda_end: 1.0            # lambda after the ramp (constant: at every step)
+  ramp_steps: 3000            # linear only: optimizer steps from lambda_start to lambda_end
 
 # Supervised-contrastive loss on matched-text batches (P4.6). Loss: models/losses.py
 # (supervised_contrastive_loss); sampler: training/datasets.py (MatchedTextBatchSampler).
 # Its weight in the total is loss_weights.contrastive above.
 contrastive:
-  temperature: null           # finite, > 0
-  hard_negative_weight: null  # weight of a different-state negative with the SAME sentence (1 = no extra weight); > 0
-  sentences_per_batch: null   # sampler: sentences per batch
-  affects_per_sentence: null  # sampler: states per sentence (>= 2, so every batch has same-sentence negatives)
-  clips_per_affect: null      # sampler: clips per (sentence, state) cell, distinct speakers first
+  temperature: 0.1           # finite, > 0
+  hard_negative_weight: 2.0  # weight of a different-state negative with the SAME sentence (1 = no extra weight); > 0
+  sentences_per_batch: 4   # sampler: sentences per batch
+  affects_per_sentence: 4  # sampler: states per sentence (>= 2, so every batch has same-sentence negatives)
+  clips_per_affect: 2      # sampler: clips per (sentence, state) cell, distinct speakers first
 
 # On-the-fly telephony augmentation; parameters live in configs/telephony.yaml
 augmentation:
-  telephony_prob: null
+  telephony_prob: 0.5
 
 # Ablation switches (P4.7 / P4.9). Defaults = full model.
 ablation:
-  disable_adversaries: null
-  disable_contrastive: null
-  disable_baselining: null
-  branches: null              # one of: both | a_only | b_only
+  disable_adversaries: false
+  disable_contrastive: false
+  disable_baselining: false
+  branches: both              # one of: both | a_only | b_only
 
 # --tiny smoke-test mode for CPU before using Kaggle quota
 tiny:
@@ -81,8 +82,8 @@ tiny:
   epochs: 1                   # spec: --tiny = 1 epoch (ANTIGRAVITY_PROMPTS P4.7)
 
 checkpoint:
-  dir: null                   # under models/ or /kaggle/working (never committed)
-  every_n_epochs: null        # spec: every epoch (P4.7)
+  dir: models/checkpoints                   # under models/ or /kaggle/working (never committed)
+  every_n_epochs: 1        # spec: every epoch (P4.7)
 
 # Distress calibration + threshold (training/calibrate.py). VALIDATION data only.
 calibration:
@@ -93,4 +94,4 @@ calibration:
   proposal_out: null          # threshold proposal file; a HUMAN copies it into safety.yaml (P4.8)
 
 logging:
-  metrics_json: null          # JSON metrics log path (under logs/ or results/raw/, git-ignored)
+  metrics_json: logs/metrics.json          # JSON metrics log path (under logs/ or results/raw/, git-ignored)

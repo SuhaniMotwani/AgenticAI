@@ -6,6 +6,7 @@ for configs/telephony.yaml. Codec tests are skipped if ffmpeg (or an encoder) is
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import logging
 import math
@@ -235,12 +236,37 @@ def test_invalid_config_refuses(overrides: dict[str, Any]) -> None:
         make_cfg(**overrides)
 
 
-def test_live_skeleton_config_refuses_while_null() -> None:
-    raw = yaml.safe_load((REPO_ROOT / "configs" / "telephony.yaml").read_text(encoding="utf-8"))
-    if raw.get("seed") is not None and raw["codec"]["choices"] is not None:
-        pytest.skip("telephony config has been filled in")
-    with pytest.raises(TelephonyConfigError, match="null"):
+def _live_cfg() -> dict[str, Any]:
+    return yaml.safe_load((REPO_ROOT / "configs" / "telephony.yaml").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("path", [
+    ("seed",), ("sample_rates", "input_hz"), ("sample_rates", "telephony_hz"), ("sample_rates", "output_hz"),
+    ("bandpass", "low_hz"), ("bandpass", "high_hz"), ("bandpass", "filter_type"), ("bandpass", "filter_order"),
+    ("codec", "tool"), ("codec", "choices"), ("codec", "fallback"), ("noise", "enabled"),
+])
+def test_live_config_copy_refuses_null(path: tuple[str, ...]) -> None:
+    """Null-refusal tested on an IN-MEMORY copy of the real telephony.yaml (the file is not touched)."""
+    raw = copy.deepcopy(_live_cfg())
+    node = raw
+    for k in path[:-1]:
+        node = node[k]
+    assert path[-1] in node
+    node[path[-1]] = None
+    with pytest.raises(TelephonyConfigError, match=rf"{'.'.join(path)} is null"):
         TelephonyConfig.from_dict(raw)
+
+
+def test_live_config_loads_and_equals_the_file() -> None:
+    raw = _live_cfg()
+    r, b, c, n = raw["sample_rates"], raw["bandpass"], raw["codec"], raw["noise"]
+    assert TelephonyConfig.from_dict(raw) == TelephonyConfig(
+        seed=raw["seed"], input_hz=r["input_hz"], telephony_hz=r["telephony_hz"], output_hz=r["output_hz"],
+        low_hz=b["low_hz"], high_hz=b["high_hz"], filter_type=b["filter_type"], filter_order=b["filter_order"],
+        tool=c["tool"], codec_choices=tuple(c["choices"]), fallback=c["fallback"],
+        amr_nb_bitrate=c["amr_nb_bitrate"], noise_enabled=n["enabled"], snr_db_min=n["snr_db_min"],
+        snr_db_max=n["snr_db_max"], noise_source=n["source"],
+    )
 
 
 # --- script ---------------------------------------------------------------------------

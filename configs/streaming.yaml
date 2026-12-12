@@ -1,7 +1,8 @@
 # configs/streaming.yaml: live / file-replay engine (src/vaani/streaming/, prompt P5.3).
 #
-# SKELETON. Every value is a placeholder (null) until a human decides it; the engine
-# REFUSES TO START while a required value is null (fail closed).
+# Filled 2026-12-13 (HUMAN-SET values; recorded in docs/ASSUMPTIONS.md). The engine still
+# REFUSES TO START while a required value is null (fail closed), including the human-owned
+# configs/safety.yaml values, which stay null until P4.8.
 # Other values the engine reads, so they are not repeated here:
 #   configs/model.yaml   window.length_s / window.hop_s (3 s / 1 s, spec), baselining.*
 #   configs/data.yaml    audio.sample_rate_hz (spec: 16 kHz)
@@ -10,24 +11,26 @@
 # Timing is in samples only (no wall clock). No audio is ever written to disk.
 
 channels:
-  borrower_channel: null      # dual-channel input: index (0 or 1) of the borrower channel; the other one is the agent.
+  borrower_channel: 0         # HUMAN-SET: dual-channel input: channel 0 = borrower, channel 1 = agent.
                               # Mono input is treated as BORROWER ONLY (no agent channel, turns split by silence gaps).
+                              # Demo recordings must follow this convention.
 
 vad:
-  method: null                # one of: energy (placeholder in audio/vad.py). PROJECT_GUIDE 3.2 names Silero VAD or
-                              # webrtcvad; neither is implemented yet (human decision, log it in docs/DATA.md)
-  frame_s: null               # energy VAD frame length in seconds
-  threshold_dbfs: null        # energy VAD: frame RMS level (dBFS) at/above which a frame is speech
-  min_voiced_fraction: null   # a window (or a hop, for turn boundaries) counts as speech if at least this
+  method: energy              # HUMAN-SET: placeholder energy VAD (audio/vad.py). silero-vad replacement planned before the final run;
+                              # changing the VAD means recomputing the population statistics.
+  frame_s: 0.03               # HUMAN-SET: energy VAD frame length in seconds
+  threshold_dbfs: -45         # HUMAN-SET: frame RMS level (dBFS) at/above which a frame is speech. Check on real audio
+                              # (script printout): if far fewer than ~90% of training windows are voiced, lower it to -50.
+  min_voiced_fraction: 0.3    # HUMAN-SET: a window (or a hop, for turn boundaries) counts as speech if at least this
                               # fraction of its samples is voiced, in (0, 1]
 
 audio_quality:
-  clip_level: null            # |sample| >= clip_level counts as clipped (float audio in [-1, 1]); the ratio limit
+  clip_level: 0.99            # HUMAN-SET: |sample| >= clip_level counts as clipped (float audio in [-1, 1]); the ratio limit
                               # itself is configs/safety.yaml audio_quality.clipping_ratio_max
 
 model:
-  confidence: null            # how FSMInput.confidence is computed from the scores. one of: max_state_prob
+  confidence: max_state_prob  # HUMAN-SET: how FSMInput.confidence is computed from the scores
 
 turns:
-  gap_s: null                 # borrower silence of at least this many seconds ends a turn (segment-gap threshold)
-  aggregation: null           # one of: mean | max. spec: "aggregate by mean probability" (PROJECT_GUIDE 3.2 row 7)
+  gap_s: 1.5                  # HUMAN-SET: borrower silence of at least this many seconds ends a turn (segment-gap threshold)
+  aggregation: mean           # HUMAN-SET: spec: "aggregate by mean probability" (PROJECT_GUIDE 3.2 row 7)

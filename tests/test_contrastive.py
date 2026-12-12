@@ -15,6 +15,7 @@ Hard negatives (different state, SAME sentence): 0-2 (s0), 1-3 (s1).
 
 from __future__ import annotations
 
+import copy
 import math
 from typing import Any
 
@@ -191,15 +192,42 @@ def test_input_validation() -> None:
         scl(bad, state, avail, sent, spk)
 
 
+def real_train_yaml() -> dict[str, Any]:
+    return yaml.safe_load((REPO / "configs" / "train.yaml").read_text(encoding="utf-8"))
+
+
+def nulled_train_yaml(block: str, key: str) -> dict[str, Any]:
+    """IN-MEMORY copy of the real train.yaml with one key set to null (the file is not touched)."""
+    cfg = copy.deepcopy(real_train_yaml())
+    assert key in cfg[block]
+    cfg[block][key] = None
+    return cfg
+
+
 def test_contrastive_config() -> None:
-    cfg = yaml.safe_load((REPO / "configs" / "train.yaml").read_text(encoding="utf-8"))
+    cfg = real_train_yaml()
     assert {"temperature", "hard_negative_weight", "clips_per_affect"} <= set(cfg["contrastive"])
-    with pytest.raises(LossConfigError, match="must be set"):
-        ContrastiveLoss.from_train_yaml(cfg)
-    with pytest.raises(LossConfigError, match="loss_weights.contrastive"):
-        contrastive_weight_from_train_yaml(cfg)
     c = ContrastiveLoss.from_train_yaml({"contrastive": {"temperature": 0.1, "hard_negative_weight": 2.0}})
     assert (c.temperature, c.hard_negative_weight) == (0.1, 2.0)
+
+
+@pytest.mark.parametrize("key", ["temperature", "hard_negative_weight"])
+def test_real_contrastive_config_refuses_when_a_value_is_nulled(key: str) -> None:
+    with pytest.raises(LossConfigError, match=rf"contrastive\.{key} must be set"):
+        ContrastiveLoss.from_train_yaml(nulled_train_yaml("contrastive", key))
+
+
+def test_real_contrastive_weight_refuses_when_nulled() -> None:
+    with pytest.raises(LossConfigError, match="loss_weights.contrastive"):
+        contrastive_weight_from_train_yaml(nulled_train_yaml("loss_weights", "contrastive"))
+
+
+def test_real_contrastive_config_loads_and_equals_the_file() -> None:
+    cfg = real_train_yaml()
+    c = cfg["contrastive"]  # currently temperature 0.1, hard_negative_weight 2.0
+    loss = ContrastiveLoss.from_train_yaml(cfg)
+    assert (loss.temperature, loss.hard_negative_weight) == (c["temperature"], c["hard_negative_weight"])
+    assert contrastive_weight_from_train_yaml(cfg) == cfg["loss_weights"]["contrastive"]
 
 
 # ======================================================================== objective wiring
@@ -355,10 +383,20 @@ def test_fallback_without_sentence_ids() -> None:
     assert s.epoch_batches(0) == batches
 
 
+@pytest.mark.parametrize("key", ["sentences_per_batch", "affects_per_sentence", "clips_per_affect"])
+def test_real_sampler_config_refuses_when_a_value_is_nulled(key: str) -> None:
+    with pytest.raises(SamplerConfigError, match=rf"contrastive\.{key} must be set"):
+        SamplerConfig.from_train_yaml(nulled_train_yaml("contrastive", key))
+
+
+def test_real_sampler_config_loads_and_equals_the_file() -> None:
+    c = real_train_yaml()["contrastive"]  # currently 4 sentences x 4 affects x 2 clips = 32 clips per batch
+    s = SamplerConfig.from_train_yaml(real_train_yaml())
+    assert s == SamplerConfig(c["sentences_per_batch"], c["affects_per_sentence"], c["clips_per_affect"])
+    assert s.batch_size == c["sentences_per_batch"] * c["affects_per_sentence"] * c["clips_per_affect"]
+
+
 def test_sampler_config() -> None:
-    cfg = yaml.safe_load((REPO / "configs" / "train.yaml").read_text(encoding="utf-8"))
-    with pytest.raises(SamplerConfigError, match="must be set"):
-        SamplerConfig.from_train_yaml(cfg)
     with pytest.raises(SamplerConfigError, match=">= 2"):
         SamplerConfig(sentences_per_batch=2, affects_per_sentence=1, clips_per_affect=2)
     with pytest.raises(SamplerConfigError, match="columns"):

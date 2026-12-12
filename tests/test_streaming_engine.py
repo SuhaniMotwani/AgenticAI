@@ -27,7 +27,7 @@ import soundfile
 import yaml
 
 import vaani.streaming.engine as engine_mod
-from vaani.features.baseline import BaselineConfig, PopulationStats
+from vaani.features.baseline import BaselineConfig, PopulationStats, PopulationStatsError
 from vaani.safety.actions import SafetyState, is_escalation
 from vaani.safety.audit_log import AUDIT_FIELDS, AuditLogConfigError
 from vaani.safety.fsm import FSMInput, SafetyConfigError, SafetyFSM
@@ -535,11 +535,34 @@ def test_engine_refuses_real_null_safety_yaml() -> None:
         StreamingEngine(STREAM_CFG, real, BASE_CFG, POP, make_features(faults), FakeModel(faults), make_vad(faults))
 
 
-def test_engine_from_real_configs_refuses_while_null() -> None:
-    cfgs = [yaml.safe_load((CONFIGS / n).read_text(encoding="utf-8"))
-            for n in ("model.yaml", "data.yaml", "safety.yaml", "streaming.yaml")]
-    with pytest.raises(StreamingConfigError):
-        engine_from_configs(*cfgs, model=FakeModel(Faults()))
+def _real_cfgs_with_stats_path(path: Path) -> list[dict[str, Any]]:
+    """The real model/data/safety/streaming configs; IN-MEMORY model copy points at ``path``.
+
+    Never reads data/processed/: the real population_stats_path is replaced before the engine sees it.
+    """
+    model, data, safety, streaming = [yaml.safe_load((CONFIGS / n).read_text(encoding="utf-8"))
+                                      for n in ("model.yaml", "data.yaml", "safety.yaml", "streaming.yaml")]
+    model = copy.deepcopy(model)
+    model["baselining"]["population_stats_path"] = str(path)
+    return [model, data, safety, streaming]
+
+
+def test_engine_from_real_configs_refuses_while_safety_yaml_is_null(tmp_path: Path) -> None:
+    # a small VALID statistics file from fake training frames (2 features, 4 frames; test data only)
+    stats = PopulationStats.compute(np.array([[9.0, 0.4], [10.0, 0.5], [11.0, 0.6], [10.0, 0.5]]), FEATURES,
+                                    split="train").save(tmp_path / "population_stats_test.json")
+    faults = Faults()
+    with pytest.raises(SafetyConfigError):  # the human-owned safety.yaml is still null -> refuse to start
+        engine_from_configs(*_real_cfgs_with_stats_path(stats), model=FakeModel(faults),
+                            features=make_features(faults))
+
+
+def test_engine_from_real_configs_refuses_while_statistics_file_missing(tmp_path: Path) -> None:
+    missing = tmp_path / "population_stats_absent.json"
+    with pytest.raises((PopulationStatsError, StreamingConfigError), match="population statistics"):
+        engine_from_configs(*_real_cfgs_with_stats_path(missing), model=FakeModel(Faults()),
+                            features=make_features(Faults()))
+    assert not missing.exists()
 
 
 def test_baseline_hop_must_match_engine_hop() -> None:

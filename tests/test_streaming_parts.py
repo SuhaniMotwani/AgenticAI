@@ -5,6 +5,7 @@ All numbers are worked out by hand in the comments. Synthetic data only.
 
 from __future__ import annotations
 
+import copy
 import math
 from pathlib import Path
 from typing import Any
@@ -190,9 +191,24 @@ def test_turn_config_validation(kw: dict[str, Any]) -> None:
         TurnConfig(**kw)
 
 
-def test_turn_config_from_real_streaming_yaml_refuses_null() -> None:
-    with pytest.raises(AggregationConfigError, match="turns.gap_s"):
-        TurnConfig.from_streaming_yaml(_yaml("streaming.yaml"))
+def _nulled(name: str, block: str, key: str) -> dict[str, Any]:
+    """IN-MEMORY copy of a real config with one key set to null (the file is not touched)."""
+    cfg = copy.deepcopy(_yaml(name))
+    assert key in cfg[block]
+    cfg[block][key] = None
+    return cfg
+
+
+@pytest.mark.parametrize("key", ["gap_s", "aggregation"])
+def test_turn_config_from_real_streaming_yaml_refuses_null(key: str) -> None:
+    with pytest.raises(AggregationConfigError, match=rf"streaming\.yaml: turns\.{key} must be set"):
+        TurnConfig.from_streaming_yaml(_nulled("streaming.yaml", "turns", key))
+
+
+def test_turn_config_from_real_streaming_yaml_loads() -> None:
+    t = _yaml("streaming.yaml")["turns"]
+    assert TurnConfig.from_streaming_yaml(_yaml("streaming.yaml")) == TurnConfig(gap_s=t["gap_s"],
+                                                                                 aggregation=t["aggregation"])
 
 
 # ============================================================================ VAD
@@ -215,11 +231,18 @@ def test_energy_vad_digital_silence_and_bad_input() -> None:
         vad(np.zeros((2, 2), dtype=np.float32), 10)
 
 
-def test_vad_config_from_real_streaming_yaml_refuses_null() -> None:
-    with pytest.raises(VadConfigError):
-        EnergyVadConfig.from_streaming_yaml(_yaml("streaming.yaml"))
+@pytest.mark.parametrize("key", ["method", "frame_s", "threshold_dbfs"])
+def test_vad_config_from_real_streaming_yaml_refuses_null(key: str) -> None:
+    with pytest.raises(VadConfigError, match=rf"vad\.{key}"):
+        EnergyVadConfig.from_streaming_yaml(_nulled("streaming.yaml", "vad", key))
     with pytest.raises(VadConfigError):
         EnergyVadConfig(frame_s=0, threshold_dbfs=-40)
+
+
+def test_vad_config_from_real_streaming_yaml_loads() -> None:
+    v = _yaml("streaming.yaml")["vad"]
+    assert EnergyVadConfig.from_streaming_yaml(_yaml("streaming.yaml")) == EnergyVadConfig(
+        frame_s=v["frame_s"], threshold_dbfs=v["threshold_dbfs"])
 
 
 # ============================================================================ ring buffer
@@ -311,11 +334,26 @@ def test_streaming_config_validation(kw: dict[str, Any]) -> None:
         _cfg(**kw)
 
 
-def test_streaming_config_from_real_yamls_refuses_null() -> None:
-    with pytest.raises(StreamingConfigError) as exc:
-        StreamingConfig.from_yamls(_yaml("model.yaml"), _yaml("data.yaml"), _yaml("streaming.yaml"))
-    # data.yaml audio.sample_rate_hz is now set by the human; the refusal comes from streaming.yaml's null keys.
-    assert "streaming.yaml" in str(exc.value) and "currently null" in str(exc.value)
+@pytest.mark.parametrize("name,block,key", [
+    ("model.yaml", "window", "length_s"), ("model.yaml", "window", "hop_s"),
+    ("data.yaml", "audio", "sample_rate_hz"), ("streaming.yaml", "vad", "min_voiced_fraction"),
+    ("streaming.yaml", "audio_quality", "clip_level"), ("streaming.yaml", "model", "confidence"),
+])
+def test_streaming_config_from_real_yamls_refuses_null(name: str, block: str, key: str) -> None:
+    cfgs = {n: _yaml(n) for n in ("model.yaml", "data.yaml", "streaming.yaml")}
+    cfgs[name] = _nulled(name, block, key)
+    with pytest.raises(StreamingConfigError, match=rf"{name} {block}\.{key} must be set \(currently null\)"):
+        StreamingConfig.from_yamls(cfgs["model.yaml"], cfgs["data.yaml"], cfgs["streaming.yaml"])
+
+
+def test_streaming_config_from_real_yamls_loads() -> None:
+    m, d, s = _yaml("model.yaml"), _yaml("data.yaml"), _yaml("streaming.yaml")
+    c = StreamingConfig.from_yamls(m, d, s)
+    assert c == StreamingConfig(
+        sample_rate_hz=d["audio"]["sample_rate_hz"], window_s=m["window"]["length_s"], hop_s=m["window"]["hop_s"],
+        min_voiced_fraction=s["vad"]["min_voiced_fraction"], clip_level=s["audio_quality"]["clip_level"],
+        confidence=s["model"]["confidence"], turns=TurnConfig(gap_s=s["turns"]["gap_s"],
+                                                              aggregation=s["turns"]["aggregation"]))
 
 
 def test_real_configs_keep_spec_window() -> None:

@@ -1,37 +1,38 @@
 # configs/telephony.yaml: telephony simulation (audio/telephony.py, scripts/simulate_telephony.py).
 #
-# SKELETON. Every value is a placeholder (null) until a human decides it.
-# "spec:" comments cite the brief's Starter Resources and PROJECT_GUIDE 3.2 / 2.5.
+# Filled 2026-12-13 (HUMAN-SET values; see docs/ASSUMPTIONS.md). G.711 only: the AMR-NB encoder is
+# missing from the ffmpeg builds used here (Kaggle), so AMR-NB is not used (declared in
+# docs/DEVIATIONS_FROM_ABSTRACT.md).
 #
 # Rules: ALL test audio is telephony-simulated; clean-audio numbers are reported separately
 # (PROJECT_GUIDE 2.5). Simulated audio is written under data/simulated/ (git-ignored).
 
-seed: null                    # makes codec choice / noise / SNR draws deterministic
+seed: 1234                    # makes codec choice / noise / SNR draws deterministic
 
 sample_rates:
-  input_hz: null              # spec: 16 kHz source
+  input_hz: 16000             # spec: 16 kHz source
   telephony_hz: 8000          # spec: resample to 8 kHz (brief, Starter Resources)
-  output_hz: null             # spec: upsample back to 16 kHz for WavLM
+  output_hz: 16000            # spec: upsample back to 16 kHz for WavLM
 
 bandpass:
   low_hz: 300                 # spec: band-limit 300-3,400 Hz (brief, Starter Resources)
   high_hz: 3400               # spec: band-limit 300-3,400 Hz (brief, Starter Resources)
-  filter_type: null           # implemented: butterworth (zero-phase, sosfiltfilt)
-  filter_order: null          # positive integer
+  filter_type: butterworth    # implemented: butterworth (zero-phase, sosfiltfilt)
+  filter_order: 4             # positive integer
 
 codec:
-  tool: null                  # implemented: ffmpeg (system binary). sox is not implemented.
-  choices: null               # list from: g711_mulaw, g711_alaw, amr_nb (one drawn per clip). spec: G.711 and/or AMR-NB
-  amr_nb_bitrate: null        # required if amr_nb is chosen; one of 4750 5150 5900 6700 7400 7950 10200 12200
-  fallback: null              # g711_mulaw | g711_alaw. spec: if the AMR-NB encoder is missing, use G.711 and log/document it
+  tool: ffmpeg                # implemented: ffmpeg (system binary). sox is not implemented.
+  choices: [g711_mulaw, g711_alaw]   # one drawn per clip. AMR-NB not used (encoder missing in the ffmpeg builds)
+  amr_nb_bitrate: null        # not used (amr_nb is not chosen)
+  fallback: g711_mulaw        # g711_mulaw | g711_alaw. spec: if the AMR-NB encoder is missing, use G.711 and log/document it
 
 noise:
-  enabled: null               # true/false
-  snr_db_min: null            # SNR drawn per clip uniformly in [min, max]
-  snr_db_max: null
-  source: null                # implemented: white | pink (synthetic). A noise corpus would need registering in docs/DATA.md first
+  enabled: true               # true/false
+  snr_db_min: 10              # SNR drawn per clip uniformly in [min, max]
+  snr_db_max: 30
+  source: pink                # implemented: white | pink (synthetic). A noise corpus would need registering in docs/DATA.md first
 
 apply:
-  train_augmentation_prob: null   # used on the fly in training (see train.yaml)
-  test: null                      # spec: always on for reported test numbers
-  report_clean_separately: null   # spec: yes
+  train_augmentation_prob: 0.5    # used on the fly in training (see train.yaml)
+  test: true                      # spec: always on for reported test numbers
+  report_clean_separately: true   # spec: yes

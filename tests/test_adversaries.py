@@ -137,8 +137,25 @@ def test_schedule_step_validation_and_yaml() -> None:
     assert s.value(5) == 0.5
     cfg = yaml.safe_load((REPO / "configs" / "train.yaml").read_text(encoding="utf-8"))
     assert set(cfg["grl_schedule"]) == {"shape", "lambda_start", "lambda_end", "ramp_steps"}
-    with pytest.raises(AdversaryConfigError, match="must be set"):
+
+
+@pytest.mark.parametrize("key", ["shape", "lambda_start", "lambda_end", "ramp_steps"])
+def test_real_grl_schedule_refuses_when_a_value_is_nulled(key: str) -> None:
+    """Null-refusal tested on an IN-MEMORY copy of the real grl_schedule block (the file is not touched)."""
+    cfg = copy.deepcopy(yaml.safe_load((REPO / "configs" / "train.yaml").read_text(encoding="utf-8")))
+    assert cfg["grl_schedule"]["shape"] == "linear"  # linear needs all four keys
+    cfg["grl_schedule"][key] = None
+    with pytest.raises(AdversaryConfigError, match=rf"grl_schedule\.{key} must be set"):
         GRLSchedule.from_train_yaml(cfg)
+
+
+def test_real_grl_schedule_loads_and_equals_the_file() -> None:
+    cfg = yaml.safe_load((REPO / "configs" / "train.yaml").read_text(encoding="utf-8"))
+    g = cfg["grl_schedule"]  # currently linear, 0.0 -> 1.0 over 3000 steps
+    s = GRLSchedule.from_train_yaml(cfg)
+    assert s == GRLSchedule(g["shape"], lambda_end=g["lambda_end"], lambda_start=g["lambda_start"],
+                            ramp_steps=g["ramp_steps"])
+    assert s.value(0) == g["lambda_start"] and s.value(g["ramp_steps"]) == g["lambda_end"]
 
 
 # ======================================================================== labels from TRAIN only
