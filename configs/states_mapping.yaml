@@ -1,34 +1,56 @@
 # configs/states_mapping.yaml: source labels -> our states, derived arousal/valence, distress proxy.
 #
-# SKELETON. HUMAN DECIDES FIRST: decisions D2 (A/V derivation), D3 (distress proxy) and
-# D4 (7-state mapping / merges) are recorded in docs/DATA.md Section 3 before anything is
-# filled here. This file then mirrors that table exactly (P1.3). An agent must not choose
-# mappings.
+# Source: docs/DATA.md Section 3 (mapping decided by the human; copied verbatim into prompt P1.3,
+# 2026-12-12). This file mirrors that table exactly. An agent must not choose mappings.
+# Read by src/vaani/training/labels.py (TRAINING ONLY) and applied by scripts/apply_labels.py.
 #
-# Label honesty (PROJECT_GUIDE 2.5.1): every row carries a label_type.
+# Label honesty (PROJECT_GUIDE 2.5.1): every labelled row carries a label_type.
 #   real      = human-rated (our own annotations)
-#   derived   = A/V mapped from a category label
-#   proxy     = e.g. distress defined from proxies
+#   derived   = A/V mapped from a category label       (all arousal/valence below)
+#   proxy     = e.g. distress defined from proxies      (all distress below)
 #   simulated = e.g. PTP outcomes
+#
+# Entry format: "<source_label as in the loader's source_label column>": {state, arousal, valence, distress}
+#   state: null    = masked (no 7-state label for this source label; state_available = false)
+#   distress: null = masked (no distress label; distress_available = false)
+#   arousal / valence in [-1, 1]; distress 0 or 1.
 
-target_states: null           # brief: calm, stressed, angry, evasive, distressed, resigned, cooperative
-                              # (merge/drop allowed where public data is thin; document in merges/dropped)
-merges: null                  # e.g. {merged_name: [state_a, state_b]} with a one-line reason each
-dropped: null                 # states dropped, with a reason
+target_states: [calm, stressed, angry, evasive, distressed, resigned, cooperative]
+merges: null
+dropped: null
 
-# Per dataset: source_label -> {state, arousal, valence, label_type}. Fill from docs/DATA.md only.
+# Target states with no source label mapped to them (listed, not mapped).
+uncovered_states:
+  evasive: no source data in the public corpora
+  resigned: no source data in the public corpora
+  cooperative: no source data in the public corpora
+
 source_labels:
-  crema_d: null
-  ravdess: null
+  crema_d:                       # codes: CREMA-D README (loaders.CREMAD_EMOTIONS)
+    "cremad:ANG": {state: angry,      arousal: +0.7, valence: -0.6, distress: 0}     # Anger
+    "cremad:FEA": {state: stressed,   arousal: +0.6, valence: -0.6, distress: 1}     # Fear
+    "cremad:SAD": {state: distressed, arousal: -0.4, valence: -0.6, distress: 1}     # Sad
+    "cremad:NEU": {state: calm,       arousal: 0.0,  valence: 0.0,  distress: 0}     # Neutral
+    "cremad:HAP": {state: null,       arousal: +0.6, valence: +0.8, distress: 0}     # Happy/Joy (no state; masked)
+    "cremad:DIS": {state: null,       arousal: +0.3, valence: -0.7, distress: null}  # Disgust (no state; masked)
+  ravdess:                       # codes: RAVDESS Zenodo record 1188976 (loaders.RAVDESS_EMOTIONS)
+    "ravdess:05": {state: angry,      arousal: +0.7, valence: -0.6, distress: 0}     # angry
+    "ravdess:06": {state: stressed,   arousal: +0.6, valence: -0.6, distress: 1}     # fearful
+    "ravdess:04": {state: distressed, arousal: -0.4, valence: -0.6, distress: 1}     # sad
+    "ravdess:01": {state: calm,       arousal: 0.0,  valence: 0.0,  distress: 0}     # neutral
+    "ravdess:02": {state: calm,       arousal: -0.5, valence: +0.3, distress: 0}     # calm
+    "ravdess:03": {state: null,       arousal: +0.6, valence: +0.8, distress: 0}     # happy (no state; masked)
+    "ravdess:07": {state: null,       arousal: +0.3, valence: -0.7, distress: null}  # disgust (no state; masked)
+    "ravdess:08": {state: null,       arousal: +0.7, valence: +0.3, distress: null}  # surprised (no state; masked)
   meld: null
   tess: null
   emov_db: null
   self_recorded: null
 
 derived_av:
-  method: null                # D2: how category -> arousal/valence in [-1, 1] is derived; label_type=derived
+  method: null                # D2: written description of how category -> arousal/valence was derived (not in the table)
 
 distress_proxy:
-  definition: null            # D3: proxy rule (e.g. which categories / A-V region / role-play tag); label_type=proxy
+  definition: null            # D3: written proxy rule (not in the table; the values above are the rule as data)
 
-unmapped_policy: null         # P1.3: any unmapped source label must fail loudly (a test enforces it)
+unmapped_policy: null         # not in the table. labels.py ALWAYS fails on an unmapped source label (P1.3).

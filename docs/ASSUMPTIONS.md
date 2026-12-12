@@ -18,7 +18,8 @@ Official rule: where something is unspecified, make a reasonable assumption and 
 | A11 | 2026-12-12 | Reason codes use only features on the caller's own baseline (not missing, not on population fallback) | reason_codes.py describes deviations from the caller's baseline | No reason codes during roughly the first min_voiced_s of voiced speech |
 | A12 | 2026-12-12 | Recording script uses the brief's seven state names (configs/states_mapping.yaml target_states is still null); "distressed" means financial hardship only | Names needed before target_states is set | If states are merged/renamed later, the script and its test must be updated (the test checks against the config once it is set) |
 | A13 | 2026-12-12 | Metadata table (scripts/build_metadata.py): loaders run strict; files the loaders report as errors or reject are left out of the table and only counted; flagged clips stay in with flags joined by " \| "; state and split stay empty until P1.3/P1.4; gender and age are summarised per speaker | P1.2 asks for one table with no silent exclusion of flagged clips and no guessed labels or splits | An undocumented file name stops the build (exit 1); exclusion of flagged clips must be a later, documented rule |
-| A14 | | [add more] | | |
+| A14 | 2026-12-12 | Labelled table (scripts/apply_labels.py): label_type_arousal/valence = "derived" and label_type_distress = "proxy" on every row, also where distress is masked (its distress_available is false); label_type_state = "mapped" where a state exists, empty where masked (P1.3 follow-up: the state is a mapped acted-emotion category, not a human-rated state) | P1.3 asks for these exact columns | Reports must not present state results as agreement with human-rated states |
+| A15 | | [add more] | | |
 
 ## 2. Declared tools (paid, closed, or AI-assisted)
 | Tool | Used for | In the core solution at inference? |

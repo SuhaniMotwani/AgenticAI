@@ -331,11 +331,12 @@ INFERENCE_FILES = [
 # Training-only code: adversaries, probes, losses (incl. the contrastive loss), the
 # matched-text sampler and the training objective. Name fragments matched against imports.
 # Offline-only data tooling (dataset loaders P1.1, metadata table P1.2) is forbidden in the
-# inference path too ("vaani.data" also covers vaani.data.tables in the source scan).
+# inference path too ("vaani.data" also covers vaani.data.tables in the source scan; "training"
+# covers the label mapping vaani.training.labels, P1.3).
 TRAINING_ONLY_NAMES = ("adversaries", "probes", "losses", "training", "datasets", "objective",
                        "vaani.data", "loaders")
 TRAINING_ONLY_MODULES = ("vaani.models.adversaries", "vaani.eval.probes", "vaani.models.losses",
-                         "vaani.training.datasets", "vaani.training.objective",
+                         "vaani.training.datasets", "vaani.training.objective", "vaani.training.labels",
                          "vaani.data", "vaani.data.loaders", "vaani.data.tables")
 
 
