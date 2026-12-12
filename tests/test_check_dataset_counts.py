@@ -61,7 +61,7 @@ def fake_tree(base: Path) -> Path:
 
 
 def write_config(base: Path, raw: Path | None, **overrides: Any) -> Path:
-    """A TEMPORARY configs/ folder (test values only; the real data.yaml stays null)."""
+    """A TEMPORARY configs/ folder (test values only; the real data.yaml is never used here)."""
     cfg: dict[str, Any] = {
         "paths": {"raw_dir": None if raw is None else str(raw)},
         "clip_checks": {"min_duration_s": 0.5, "max_duration_s": None},
@@ -151,9 +151,36 @@ def test_null_config_message(tmp_path: Path) -> None:
     assert leaks(out, tmp_path) == []
 
 
-def test_real_data_yaml_gives_null_message() -> None:
-    code, out = run(load_script())  # the repo's configs/data.yaml is still null
-    assert code == 2 and "paths.raw_dir" in out and "datasets.crema_d.root" in out
+def null_copy_of_real_config(base: Path, *keys: str) -> Path:
+    """A TEMPORARY configs/ folder holding the real data.yaml with ``keys`` set to null."""
+    cfg = yaml.safe_load((ROOT / "configs" / "data.yaml").read_text(encoding="utf-8"))
+    for dotted in keys:
+        *parents, last = dotted.split(".")
+        node = cfg
+        for part in parents:
+            node = node[part]
+        assert last in node, dotted
+        node[last] = None
+    d = base / "configs"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "data.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return d
+
+
+def test_null_copy_of_real_data_yaml_gives_null_message(tmp_path: Path) -> None:
+    configs = null_copy_of_real_config(tmp_path, "paths.raw_dir", "datasets.crema_d.root")
+    before = _snapshot(tmp_path)
+    code, out = run(load_script(), "--configs-dir", str(configs))
+    assert code == 2 and "still null" in out and "paths.raw_dir" in out and "datasets.crema_d.root" in out
+    assert _snapshot(tmp_path) == before  # nothing written
+    assert leaks(out, tmp_path) == []
+
+
+def test_real_data_yaml_has_the_loader_keys_set() -> None:
+    """The real file (no data read): every key the script needs is set, so it would not refuse."""
+    cfg = yaml.safe_load((ROOT / "configs" / "data.yaml").read_text(encoding="utf-8"))
+    mod = load_script()
+    assert {d: mod.required_nulls(cfg, d) for d in ("crema_d", "ravdess")} == {"crema_d": [], "ravdess": []}
 
 
 def test_missing_folder_message_has_no_path(tmp_path: Path) -> None:

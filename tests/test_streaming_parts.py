@@ -314,7 +314,8 @@ def test_streaming_config_validation(kw: dict[str, Any]) -> None:
 def test_streaming_config_from_real_yamls_refuses_null() -> None:
     with pytest.raises(StreamingConfigError) as exc:
         StreamingConfig.from_yamls(_yaml("model.yaml"), _yaml("data.yaml"), _yaml("streaming.yaml"))
-    assert "sample_rate_hz" in str(exc.value)
+    # data.yaml audio.sample_rate_hz is now set by the human; the refusal comes from streaming.yaml's null keys.
+    assert "streaming.yaml" in str(exc.value) and "currently null" in str(exc.value)
 
 
 def test_real_configs_keep_spec_window() -> None:

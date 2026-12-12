@@ -330,12 +330,20 @@ INFERENCE_FILES = [
 
 # Training-only code: adversaries, probes, losses (incl. the contrastive loss), the
 # matched-text sampler and the training objective. Name fragments matched against imports.
-# Offline-only data tooling (dataset loaders, P1.1) is forbidden in the inference path too.
+# Offline-only data tooling (dataset loaders P1.1, metadata table P1.2) is forbidden in the
+# inference path too ("vaani.data" also covers vaani.data.tables in the source scan).
 TRAINING_ONLY_NAMES = ("adversaries", "probes", "losses", "training", "datasets", "objective",
                        "vaani.data", "loaders")
 TRAINING_ONLY_MODULES = ("vaani.models.adversaries", "vaani.eval.probes", "vaani.models.losses",
                          "vaani.training.datasets", "vaani.training.objective",
-                         "vaani.data", "vaani.data.loaders")
+                         "vaani.data", "vaani.data.loaders", "vaani.data.tables")
+
+
+def test_training_only_module_names_are_real() -> None:
+    """Every forbidden module name exists, so the fresh-process check cannot pass on a typo."""
+    import importlib.util
+    missing = [m for m in TRAINING_ONLY_MODULES if importlib.util.find_spec(m) is None]
+    assert not missing, missing
 
 
 @pytest.mark.parametrize("path", INFERENCE_FILES, ids=lambda p: str(p.relative_to(SRC)))

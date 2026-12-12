@@ -285,14 +285,59 @@ def test_load_from_config(tmp_path: Path) -> None:
         load_from_config(cfg, "meld")
 
 
-def test_real_data_yaml_refuses_while_null_and_holds_documented_counts() -> None:
-    cfg = yaml.safe_load((ROOT / "configs" / "data.yaml").read_text(encoding="utf-8"))
+REAL_DATA_YAML = ROOT / "configs" / "data.yaml"
+# Keys the loaders need; the human has set them in the real configs/data.yaml (2026-12-12).
+LOADER_KEYS = ("paths.raw_dir", "audio.sample_rate_hz", "clip_checks.min_duration_s", "clip_checks.max_duration_s",
+               "datasets.crema_d.enabled", "datasets.crema_d.root", "datasets.crema_d.audio_dir",
+               "datasets.crema_d.demographics_csv", "datasets.crema_d.language",
+               "datasets.ravdess.enabled", "datasets.ravdess.root", "datasets.ravdess.language")
+
+
+def _get(cfg: dict[str, Any], dotted: str) -> Any:
+    for part in dotted.split("."):
+        cfg = cfg[part]
+    return cfg
+
+
+def null_copy_of_real_config(base: Path, *keys: str) -> dict[str, Any]:
+    """A TEMPORARY file copy of the real data.yaml with ``keys`` set to null, read back from disk."""
+    cfg = yaml.safe_load(REAL_DATA_YAML.read_text(encoding="utf-8"))
+    for dotted in keys:
+        *parents, last = dotted.split(".")
+        node = cfg
+        for part in parents:
+            node = node[part]
+        assert last in node, dotted  # only keys that really exist in the real file
+        node[last] = None
+    copy = base / "configs" / "data.yaml"
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return yaml.safe_load(copy.read_text(encoding="utf-8"))
+
+
+def test_real_data_yaml_holds_documented_counts_and_set_keys() -> None:
+    """The real file only: documented counts and the loader keys being set. No data is read."""
+    cfg = yaml.safe_load(REAL_DATA_YAML.read_text(encoding="utf-8"))
     assert cfg["datasets"]["crema_d"]["documented"] == {"clips": 7442, "actors": 91, "sentences": 12}
     assert cfg["datasets"]["ravdess"]["documented"] == {"clips": 1440, "actors": 24, "sentences": 2}
-    with pytest.raises(LoaderError, match="raw_dir"):
+    still_null = [k for k in LOADER_KEYS if _get(cfg, k) is None]
+    assert still_null == [], still_null
+    assert target_sample_rate(cfg) == 16000  # spec: 16 kHz model input (PROJECT_GUIDE 3.1)
+
+
+def test_null_copy_of_real_data_yaml_refuses(tmp_path: Path) -> None:
+    """The null refusal, on a temporary copy (the real file is filled in and never loaded here)."""
+    real_before = REAL_DATA_YAML.read_bytes()
+    cfg = null_copy_of_real_config(tmp_path, "paths.raw_dir", "datasets.crema_d.audio_dir",
+                                   "datasets.ravdess.root", "audio.sample_rate_hz")
+    with pytest.raises(LoaderError, match="raw_dir") as exc:
         load_from_config(cfg, "crema_d")
+    assert "datasets.crema_d.audio_dir" in str(exc.value) and "currently null" in str(exc.value)
+    with pytest.raises(LoaderError, match="datasets.ravdess.root"):
+        load_from_config(cfg, "ravdess")
     with pytest.raises(LoaderError, match="sample_rate_hz"):
         target_sample_rate(cfg)
+    assert REAL_DATA_YAML.read_bytes() == real_before
 
 
 # ============================================================================ resampling for feature code
