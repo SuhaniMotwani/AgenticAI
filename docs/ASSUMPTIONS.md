@@ -16,7 +16,8 @@ Official rule: where something is unspecified, make a reasonable assumption and 
 | A9 | 2026-12-12 | The FSM receives the smoothed per-update distress probability; per-turn aggregates are reported alongside, not fed to the FSM | safety.yaml says the FSM gets the "already-smoothed probability"; a latch must not wait for a turn to end | Turn-level state is for the UI/report only (human may change this) |
 | A10 | 2026-12-12 | VAD is a placeholder energy threshold (audio/vad.py) until Silero/webrtcvad is chosen | Neither is installed or decided | VAD quality unvalidated; threshold is a config value (null) |
 | A11 | 2026-12-12 | Reason codes use only features on the caller's own baseline (not missing, not on population fallback) | reason_codes.py describes deviations from the caller's baseline | No reason codes during roughly the first min_voiced_s of voiced speech |
-| A12 | | [add more] | | |
+| A12 | 2026-12-12 | Recording script uses the brief's seven state names (configs/states_mapping.yaml target_states is still null); "distressed" means financial hardship only | Names needed before target_states is set | If states are merged/renamed later, the script and its test must be updated (the test checks against the config once it is set) |
+| A13 | | [add more] | | |
 
 ## 2. Declared tools (paid, closed, or AI-assisted)
 | Tool | Used for | In the core solution at inference? |

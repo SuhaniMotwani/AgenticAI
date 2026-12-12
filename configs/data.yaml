@@ -30,10 +30,22 @@ datasets:
     enabled: null
     role: null                # one of: train_val_test | cross_corpus_test | matched_text_only
     root: null                # subfolder under raw_dir
+    audio_dir: null           # WAV folder relative to root (README: WAV files are "stored in the AudioWAV directory")
+    demographics_csv: null    # relative to root (README names the file VideoDemographics.csv); only ActorID, Age, Sex are read
+    language: null            # not stated in the README excerpt used for the loader; human sets it (e.g. a BCP-47 tag)
+    documented:               # from the official README (pasted in P1.1); observed counts are compared, not enforced
+      clips: 7442
+      actors: 91
+      sentences: 12
   ravdess:
     enabled: null
     role: null
-    root: null
+    root: null                # folder holding the extracted speech audio-only set (searched recursively)
+    language: null            # not stated in the Zenodo excerpt used for the loader; human sets it
+    documented:               # Zenodo record 1188976: speech audio-only set, 60 trials x 24 actors
+      clips: 1440
+      actors: 24
+      sentences: 2
   meld:
     enabled: null
     role: null
@@ -54,6 +66,11 @@ datasets:
     enabled: null
     role: null
     root: null
+
+# Header-duration checks in data/loaders.py: clips outside [min, max] are FLAGGED, never dropped.
+clip_checks:
+  min_duration_s: null
+  max_duration_s: null
 
 languages: null               # D8: e.g. [en-IN, hi] plus any second Indian language
 
