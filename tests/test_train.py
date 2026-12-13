@@ -179,6 +179,8 @@ def configs() -> dict[str, dict[str, Any]]:
             "ablation": {"disable_adversaries": False, "disable_contrastive": False, "disable_baselining": False,
                          "branches": "both"},
             "tiny": {"num_clips": 8, "epochs": 1},
+            # 5 matched-text batches (about 3 sampler passes of 2) + 6 x 4 = all 24 no-state train clips
+            "epoch": {"state_batches_per_epoch": 5, "no_state_batches_per_epoch": 6},
             "checkpoint": {"dir": "models/checkpoints", "every_n_epochs": 1},
             "logging": {"metrics_json": "logs/metrics.json"},
         },
@@ -386,7 +388,7 @@ def test_unvoiced_and_too_short_windows_are_excluded(tmp_path: Path, monkeypatch
     assert code == 0, out + err
     assert seen_voiced and all(bool(v.all()) for v in seen_voiced)
     e = read_log(root, "r")["seeds"]["5"]["epochs"][0]
-    # every epoch uses all train clips without a state (extra batches), so these are always seen:
+    # the test config draws 6 x 4 = all 24 no-state train clips every epoch, so these are always seen:
     # 1006_s0_HAP is silent (1 window), 1005_s0_DIS is 0.3 s (1 window, too short)
     assert e["train"]["excluded_unvoiced"] >= 1 and e["train"]["excluded_too_short"] >= 1
     assert e["train"]["windows_used"] == sum(int(v.numel()) for v in seen_voiced)
@@ -484,6 +486,40 @@ def test_checkpoint_every_epoch_and_resume_reproduces_the_uninterrupted_run(
     # a finished run resumes to nothing
     code, out, _ = run(root, "--resume", "cut")
     assert code == 0 and "seed 5: already finished" in out
+
+
+def test_resume_mid_epoch_reproduces_the_uninterrupted_run_with_the_epoch_composition(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # cut in the middle of epoch 2, after state AND no-state batches of that epoch were trained;
+    # 2 no-state batches = 8 of the 24 no-state clips, so each epoch draws different ones (rotation)
+    root = fake_repo(tmp_path, edits(train__max_epochs=3, train__early_stopping__patience=5,
+                                     model__fusion__dropout=0.2, train__epoch__no_state_batches_per_epoch=2))
+    assert run(root, "--run-name", "full")[0] == 0
+    real_load = TrainingPipeline.load
+    loads = {"epoch1": 0}
+    kinds: list[bool] = []
+
+    def cut(self: TrainingPipeline, plan: Any, epoch: int = 0) -> Any:
+        if plan.partition == "train" and epoch == 1:
+            loads["epoch1"] += 1
+            kinds.append(plan.matched_text)
+            if loads["epoch1"] == 6:
+                raise KeyboardInterrupt
+        return real_load(self, plan, epoch)
+
+    monkeypatch.setattr(TrainingPipeline, "load", cut)
+    assert run(root, "--run-name", "cut")[0] == T.INTERRUPTED
+    assert True in kinds[:5] and False in kinds[:5]  # both kinds were trained before the cut
+    monkeypatch.setattr(TrainingPipeline, "load", real_load)
+    code, out, err = run(root, "--resume", "cut")
+    assert code == 0, out + err
+    full, resumed = epoch_numbers(read_log(root, "full")), epoch_numbers(read_log(root, "cut"))
+    assert resumed == full
+    for e in full:
+        assert (e["train"]["state_batches"], e["train"]["no_state_batches"], e["train"]["batches"]) == (5, 2, 7)
+    d, dc = seed_dir(root, "full"), seed_dir(root, "cut")
+    for name in ("epoch_003.pt", "best.pt"):
+        assert same_state(ckpt(dc / name)["model"]["fusion"], ckpt(d / name)["model"]["fusion"])
 
 
 def test_existing_run_folder_is_refused_without_resume(tmp_path: Path) -> None:
@@ -639,6 +675,17 @@ def test_json_log_has_the_documented_fields_and_no_test_metric(tmp_path: Path) -
             e["train"])
         assert {"arousal_ccc", "valence_ccc", "state_ce", "distress_bce", "contrastive", "total"} <= set(
             e["train"]["losses"])
+        tr = e["train"]
+        on = [k for k, v in entry["terms"].items() if k not in ("baselining", "branches") and v.startswith("ON")]
+        assert list(tr["terms"]) == on  # every ON term, each with its mean and defined-step count
+        for k, t in tr["terms"].items():
+            assert set(t) == {"mean", "steps_defined"} and 0 <= t["steps_defined"] <= tr["optimizer_steps"]
+            if t["steps_defined"]:
+                assert t["mean"] == pytest.approx(tr["losses"][k])
+        assert 0 < tr["terms"]["state_ce"]["steps_defined"] < tr["optimizer_steps"]  # n/a in no-state batches
+        assert tr["state_windows"] > 0 and tr["no_state_windows"] > 0
+        assert tr["state_windows"] + tr["no_state_windows"] == tr["windows_used"]
+        assert (tr["state_batches"], tr["no_state_batches"], tr["batches"]) == (5, 6, 11)
         assert {"ccc_arousal", "ccc_valence", "uar", "distress_recall_at_far", "distress_threshold",
                 "distress_target_far", "excluded_unvoiced"} <= set(e["val"])
         assert e["grl_lambda"]["first_step"] >= 0
@@ -665,7 +712,105 @@ def test_progress_lines_have_no_paths_or_ids(tmp_path: Path, monkeypatch: pytest
                 ".pt", ".json", "1001", "1007", "seed_5"):
         assert bad not in text, bad
     for ln in err:  # stderr progress: no file names at all, and "/" only in counts such as "epoch 1/1"
-        assert ".yaml" not in ln and not re.search(r"[A-Za-z_]/|/[A-Za-z_]", ln), ln
+        bare = re.sub(r"(?<= )n/a(?= |$)", "", ln)  # the "n/a" value of an undefined term is not a path
+        assert ".yaml" not in ln and not re.search(r"[A-Za-z_]/|/[A-Za-z_]", bare), ln
+
+
+_NUM = r"-?\d+\.\d{4}"
+
+
+def test_state_terms_are_in_the_total_progress_and_json_whenever_the_batch_has_state_labels(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(T, "PROGRESS_EVERY_STEPS", 1)  # a progress line for every step
+    root = fake_repo(tmp_path, edits(train__max_epochs=1))
+    objs: list[Any] = []
+    steps: list[tuple[Any, Any, T.StepResult]] = []
+    real_obj, real_step = T.objective, T.train_step
+
+    def obj_spy(run_: T.SeedRun, x: Any, lam: float) -> Any:
+        o = real_obj(run_, x, lam)
+        objs.append((o, x))
+        return o
+
+    def step_spy(run_: T.SeedRun, b: Any, lam: float) -> T.StepResult:
+        n = len(objs)
+        res = real_step(run_, b, lam)
+        if res.total is not None:
+            assert len(objs) == n + 1
+            steps.append((run_, objs[-1], res))
+        return res
+
+    monkeypatch.setattr(T, "objective", obj_spy)
+    monkeypatch.setattr(T, "train_step", step_spy)
+    code, out, err = run(root, "--run-name", "r")
+    assert code == 0, out + err
+    progress = [ln for ln in err if re.match(r"^epoch 1/1 \| step \d+ \| loss ", ln)]
+    assert len(progress) == len(steps) == 11  # 5 state + 6 no-state batches, every one has a usable window
+    with_state = 0
+    for ln, (run_, (o, x), res) in zip(progress, steps):
+        has_state = bool(x.labels.available["state"].any())
+        assert res.state_windows == int(x.labels.available["state"].sum())
+        assert f"| state windows {res.state_windows}/{res.used} |" in ln
+        # the total really contains the weighted state_ce and contrastive terms
+        w = run_.main_loss.term_weights
+        rebuilt = sum(w[k] * float(t.loss) for k, t in o.main.terms.items())
+        rebuilt += run_.contrastive_weight * float(o.contrastive.loss) + float(o.adversary.total)
+        assert res.total == pytest.approx(rebuilt, rel=1e-5, abs=1e-6)
+        for term in ("state_ce", "contrastive"):  # always listed (ON), a value exactly when defined
+            assert re.search(rf" {term} ({_NUM}|n/a) ", ln), ln
+        if has_state:
+            with_state += 1
+            assert o.main.terms["state_ce"].defined and o.contrastive.defined
+            assert res.terms["state_ce"] > 0 and res.terms["contrastive"] > 0
+            assert re.search(rf" state_ce {_NUM} ", ln) and re.search(rf" contrastive {_NUM} ", ln), ln
+            assert res.terms["state_ce"] == pytest.approx(float(o.main.terms["state_ce"].loss))
+        else:
+            assert " state_ce n/a " in ln and " contrastive n/a " in ln
+    assert with_state == 5
+    tr = read_log(root, "r")["seeds"]["5"]["epochs"][0]["train"]
+    assert tr["terms"]["state_ce"]["steps_defined"] == tr["terms"]["contrastive"]["steps_defined"] == with_state
+    for term in ("state_ce", "contrastive"):
+        vals = [res.terms[term] for _, _, res in steps if term in res.terms]
+        assert tr["terms"][term]["mean"] == pytest.approx(float(np.mean(vals)))
+        assert tr["losses"][term] == pytest.approx(float(np.mean(vals)))
+    assert tr["losses"]["total"] == pytest.approx(float(np.mean([res.total for _, _, res in steps])))
+    on = [k for k, v in read_log(root, "r")["seeds"]["5"]["terms"].items()
+          if k not in ("baselining", "branches") and v.startswith("ON")]
+    for i, ln in enumerate(progress):  # running per-term defined counts on every line
+        counts = " ".join(f"{k} {sum(k in r.terms for _, _, r in steps[:i + 1])}/{i + 1}" for k in on)
+        assert f"| steps defined {counts} |" in ln, ln
+    assert list(tr["terms"]) == on
+
+
+@pytest.mark.parametrize("edit, name", [
+    (lambda c: c["train"].pop("epoch"), "train.yaml epoch.state_batches_per_epoch"),
+    (lambda c: c["train"].pop("epoch"), "train.yaml epoch.no_state_batches_per_epoch"),
+    (lambda c: c["train"]["epoch"].pop("no_state_batches_per_epoch"), "train.yaml epoch.no_state_batches_per_epoch"),
+    (lambda c: set_key(c, "train.epoch.state_batches_per_epoch", None), "train.yaml epoch.state_batches_per_epoch"),
+    (lambda c: set_key(c, "train.epoch.no_state_batches_per_epoch", None),
+     "train.yaml epoch.no_state_batches_per_epoch"),
+])
+def test_missing_or_null_epoch_key_exits_2_naming_it(tmp_path: Path, edit: Callable[[dict[str, Any]], Any],
+                                                     name: str) -> None:
+    root = fake_repo(tmp_path, edit)
+    for args in (["--run-name", "r"], ["--tiny"]):
+        code, out, _ = run(root, *args)
+        assert code == 2 and name in out[-1] and "must be set" in out[-1], out
+    assert not (root / "models").exists() and not (root / "logs").exists() and WAVLM_BUILDS == []
+
+
+def test_an_epoch_the_data_cannot_fill_exits_2(tmp_path: Path) -> None:
+    root = fake_repo(tmp_path, edits(train__epoch__no_state_batches_per_epoch=7))  # 28 clips > the 24 there are
+    code, out, _ = run(root, "--run-name", "r")
+    assert code == 2 and "no_state_batches_per_epoch is 7" in out[-1] and "at most 6" in out[-1]
+    assert WAVLM_BUILDS == [] and not (root / "models").exists()
+    code, out, err = run(root, "--tiny")  # --tiny falls back to plain batches, and says so
+    assert code == 0, out + err
+    assert any(ln.startswith("tiny: the configured epoch cannot be filled from 8 clips") for ln in out)
+    for bad in (0, -1, 1.5, True):
+        code, out, _ = run(fake_repo(tmp_path / f"v{bad}", edits(train__epoch__state_batches_per_epoch=bad)),
+                           "--run-name", "r")
+        assert code == 2 and "epoch.state_batches_per_epoch must be an integer >= 1" in out[-1]
 
 
 def test_start_lines_and_adversary_class_check(tmp_path: Path) -> None:
@@ -675,10 +820,21 @@ def test_start_lines_and_adversary_class_check(tmp_path: Path) -> None:
     assert "device cpu | precision float32 | data workers 0" in out
     assert "adversary classes (train split / model.yaml num_classes): speaker 6/6, gender 2/2, age 3/3, codec 2/2" in out
     assert any(re.match(r"^parameters: trainable [\d,]+, frozen [\d,]+$", ln) for ln in out)
+    comp = [ln for ln in out if ln.startswith("epoch composition: ")]
+    assert len(comp) == 1 and re.match(
+        r"^epoch composition: 5 state \(matched-text\) batches \+ 6 no-state batches = 11 train batches per epoch "
+        r"\| state clips per epoch 20 \(\d+ distinct\) \| optimizer steps planned \(at most\): 11 \| GRL ramp_steps "
+        r"10$", comp[0]), out
+    assert "note: the GRL lambda reaches grl_schedule.lambda_end within the planned steps" in out
+    code, out, _ = run(fake_repo(tmp_path / "c", edits(train__max_epochs=1, train__grl_schedule__ramp_steps=12)),
+                       "--run-name", "r")
+    assert code == 0 and ("note: the GRL lambda will not reach grl_schedule.lambda_end in this run "
+                          "(planned steps < ramp_steps)") in out
+    WAVLM_BUILDS.clear()
     root2 = fake_repo(tmp_path / "b", edits(model__adversaries__codec__num_classes=3))
     code, out, _ = run(root2, "--run-name", "r")
     assert code == 2 and "model.yaml adversaries.codec.num_classes" in out[-1] and "codec 2 (train split)" in out[-1]
-    assert WAVLM_BUILDS == ["built"]  # refused before the second run loaded any model
+    assert WAVLM_BUILDS == []  # refused before this run loaded any model
     assert not (root2 / "models").exists()
 
 
@@ -748,7 +904,9 @@ def test_real_configs_load_for_training() -> None:
     assert s.patience == cfgs["train"]["early_stopping"]["patience"]
     assert s.target_far == cfgs["safety"]["operating_point"]["target_false_alarm_rate"]
     assert s.tiny_num_clips == cfgs["train"]["tiny"]["num_clips"]
-    ab = T.Ablation.from_config_and_flags(cfgs["train"], T.parse_args(["--tiny"]))
+    assert (s.state_batches_per_epoch, s.no_state_batches_per_epoch) == (
+        cfgs["train"]["epoch"]["state_batches_per_epoch"], cfgs["train"]["epoch"]["no_state_batches_per_epoch"])
+    ab =T.Ablation.from_config_and_flags(cfgs["train"], T.parse_args(["--tiny"]))
     assert ab.branches == cfgs["train"]["ablation"]["branches"]
     assert T.output_locations(ROOT, s, "tiny")[0].name == "tiny"
     assert T.config_hash(cfgs) == T.config_hash(copy.deepcopy(cfgs))

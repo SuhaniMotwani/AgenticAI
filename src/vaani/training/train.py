@@ -12,8 +12,15 @@ Composes the existing parts and adds no new loss:
 Settings come from configs/*.yaml only; a needed null key stops the run with exit code 2 and a
 message naming the key. train.yaml: seeds, device, num_workers, optim.* (optimizer adamw, scheduler
 cosine), batch_size, max_epochs, early_stopping.*, loss_weights.*, class_weighting,
-distress_pos_weight, grl_schedule.*, contrastive.*, ablation.*, tiny.*, checkpoint.*,
-logging.metrics_json, and ``deterministic`` if present. model.yaml: wavlm.*, fusion.*, heads.*,
+distress_pos_weight, grl_schedule.*, contrastive.*, epoch.* (state / no-state batches per epoch, see
+pipeline.py), ablation.*, tiny.*, checkpoint.*, logging.metrics_json, and ``deterministic`` if present.
+
+Logging: a progress line every PROGRESS_EVERY_STEPS optimizer steps lists EVERY loss term that is
+ON (n/a when undefined in that batch), the batch's state-labelled windows / usable windows, and per
+term the steps so far this epoch where it was defined. The epoch record keeps ``losses`` (per term:
+mean over the steps where it was defined; ``total``: mean over all steps) and adds ``terms`` (per
+ON term: ``mean`` and ``steps_defined``), ``state_windows`` / ``no_state_windows`` (usable windows
+with / without a 7-state label) and the epoch's state / no-state batch counts. model.yaml: wavlm.*, fusion.*, heads.*,
 adversaries.*, baselining.*. safety.yaml (read only): operating_point.target_false_alarm_rate.
 
 Decisions made here (logged in docs/ASSUMPTIONS.md A18; open to review):
@@ -103,6 +110,7 @@ from vaani.training.objective import contrastive_weight_from_train_yaml, trainin
 from vaani.training.pipeline import (
     TRAIN,
     BatchPlan,
+    EpochCompositionError,
     PipelineConfigError,
     PipelineError,
     TrainingBatch,
@@ -172,6 +180,7 @@ TRAIN_KEYS: tuple[tuple[str, ...], ...] = (
     ("ablation", "disable_adversaries"), ("ablation", "disable_contrastive"), ("ablation", "disable_baselining"),
     ("ablation", "branches"),
     ("checkpoint", "dir"), ("checkpoint", "every_n_epochs"), ("logging", "metrics_json"),
+    ("epoch", "state_batches_per_epoch"), ("epoch", "no_state_batches_per_epoch"),
 )
 TINY_KEYS: tuple[tuple[str, ...], ...] = (("tiny", "num_clips"), ("tiny", "epochs"))
 CONTRASTIVE_KEYS: tuple[tuple[str, ...], ...] = (
@@ -250,6 +259,8 @@ class TrainSettings:
     deterministic: bool | None
     tiny_num_clips: int | None
     tiny_epochs: int | None
+    state_batches_per_epoch: int
+    no_state_batches_per_epoch: int
 
     @classmethod
     def from_configs(cls, cfgs: Mapping[str, Mapping[str, Any]], *, tiny: bool) -> TrainSettings:
@@ -257,7 +268,7 @@ class TrainSettings:
         nulls = _null(train, "train", TRAIN_KEYS + (TINY_KEYS if tiny else ()))
         nulls += _null(safety, "safety", [SAFETY_FAR_KEY])
         if nulls:
-            raise Refused(2, f"{', '.join(nulls)} must be set (currently null)")
+            raise Refused(2, f"{', '.join(nulls)} must be set (currently null or missing)")
         seeds = train["seeds"]
         _need(isinstance(seeds, list) and bool(seeds) and all(_is_int(s) for s in seeds)
               and len(set(seeds)) == len(seeds), "train.yaml seeds must be a list of distinct integers")
@@ -285,6 +296,11 @@ class TrainSettings:
         _need(isinstance(mj, str) and mj.endswith(".json"), "train.yaml logging.metrics_json must be a .json path")
         far = _get(safety, SAFETY_FAR_KEY)
         _need(_is_num(far) and 0 <= far < 1, "safety.yaml operating_point.target_false_alarm_rate must be in [0, 1)")
+        ep = train["epoch"]
+        _need(_is_int(ep["state_batches_per_epoch"]) and ep["state_batches_per_epoch"] >= 1,
+              "train.yaml epoch.state_batches_per_epoch must be an integer >= 1")
+        _need(_is_int(ep["no_state_batches_per_epoch"]) and ep["no_state_batches_per_epoch"] >= 0,
+              "train.yaml epoch.no_state_batches_per_epoch must be an integer >= 0")
         det = train.get("deterministic")
         _need(det is None or isinstance(det, bool), "train.yaml deterministic must be true or false if present")
         tiny_n = tiny_e = None
@@ -296,7 +312,8 @@ class TrainSettings:
         return cls(tuple(seeds), train["device"], train["num_workers"], float(o["lr"]), float(o["weight_decay"]),
                    float(o["grad_clip_norm"]), o["mixed_precision"], train["max_epochs"], es["patience"],
                    float(es["min_delta"]), {k: lw[k] for k in TERM_NAMES}, train["distress_pos_weight"],
-                   ck["dir"], ck["every_n_epochs"], mj, float(far), det, tiny_n, tiny_e)
+                   ck["dir"], ck["every_n_epochs"], mj, float(far), det, tiny_n, tiny_e,
+                   ep["state_batches_per_epoch"], ep["no_state_batches_per_epoch"])
 
 
 def config_hash(cfgs: Mapping[str, Mapping[str, Any]]) -> str:
@@ -633,6 +650,7 @@ def build_seed(st: Setup, seed: int, deps: Deps, out: Callable[[str], None]) -> 
         raise Refused(2, "adversary class counts differ from model.yaml: " + ", ".join(
             f"{h} {derived[h]} (train split) vs {specs[h].num_outputs} (model.yaml adversaries.{h}.num_classes)"
             for h in differ))
+    plans0 = train_plans(pipe, 0, st.tiny, out)  # epoch composition is checked before any model is loaded
 
     # ---- model
     fusion = FusionModel(FusionConfig.from_model_yaml(model_cfg))
@@ -661,12 +679,19 @@ def build_seed(st: Setup, seed: int, deps: Deps, out: Callable[[str], None]) -> 
     scaler = torch.amp.GradScaler("cuda") if st.amp else None
     tr, fr = parameter_counts(model)
     out(f"parameters: trainable {tr:,}, frozen {fr:,}")
-    n_batches = len(pipe.plans(TRAIN, 0))
-    planned = n_batches * st.epochs
-    out(f"train batches in epoch 1: {n_batches} | optimizer steps planned (about): {planned} | GRL ramp_steps "
-        f"{grl.ramp_steps if grl is not None and grl.shape == 'linear' else 'n/a'}")
-    if grl is not None and grl.shape == "linear" and planned < int(grl.ramp_steps):  # type: ignore[arg-type]
+    comp = composition(plans0)
+    planned = len(plans0) * st.epochs
+    linear = grl is not None and grl.shape == "linear"
+    out(f"epoch composition: {comp['state_batches']} state (matched-text) batches + {comp['no_state_batches']} "
+        f"no-state batches = {len(plans0)} train batches per epoch | state clips per epoch {comp['state_clip_draws']} "
+        f"({comp['distinct_state_clips']} distinct) | optimizer steps planned (at most): {planned} | GRL ramp_steps "
+        f"{grl.ramp_steps if linear else 'n/a'}")  # type: ignore[union-attr]
+    if linear and planned < int(grl.ramp_steps):  # type: ignore[union-attr, arg-type]
         out("note: the GRL lambda will not reach grl_schedule.lambda_end in this run (planned steps < ramp_steps)")
+    elif linear:
+        out("note: the GRL lambda reaches grl_schedule.lambda_end within the planned steps")
+    out("progress lines: every ON loss term as value [steps where it was defined / steps so far this epoch]; "
+        "n/a = undefined in that batch")
     out("class weights (train only): " + ", ".join(f"{n} {w:.4f}" for n, w in zip(st.states, cw.weights)))
     out("uncovered states (weight 1.0, not in UAR): " + (", ".join(cw.uncovered) or "none"))
     speakers = dict(zip(pipe.clips["clip_id"], pipe.clips["speaker_id"]))
@@ -761,18 +786,33 @@ def iterate(pipe: TrainingPipeline, plans: Sequence[BatchPlan], epoch: int, num_
 
 
 def train_plans(pipe: TrainingPipeline, epoch0: int, tiny: bool, out: Callable[[str], None]) -> list[BatchPlan]:
-    """The pipeline's TRAIN plans; --tiny falls back to plain batches if the matched-text sampler
-    finds no complete group among so few clips (printed, never silent)."""
-    plans = pipe.plans(TRAIN, epoch0)
-    if plans:
-        return plans
-    if not tiny:
-        raise TrainFailed("the training pipeline planned no batch for this epoch")
+    """The pipeline's TRAIN plans (train.yaml ``epoch`` composition). A real run that cannot fill
+    the configured epoch stops (exit 2). --tiny instead falls back to plain batches of its few
+    clips (printed, never silent)."""
+    try:
+        return pipe.plans(TRAIN, epoch0)
+    except EpochCompositionError as exc:
+        if not tiny:
+            raise
+        reason = str(exc)
     pos = pipe.positions(TRAIN)
     size = pipe.settings.need_batch_size()
-    out(f"tiny: the matched-text sampler found no complete group among {len(pos)} clips; using plain batches of "
+    out(f"tiny: the configured epoch cannot be filled from {len(pos)} clips ({reason}); using plain batches of "
         f"{size} clips in clip_id order")
     return [BatchPlan(TRAIN, tuple(pos[i:i + size]), False) for i in range(0, len(pos), size)]
+
+
+def loss_terms_on(run: SeedRun) -> list[str]:
+    """The loss terms that are ON in this run (progress lines and the log always list all of them)."""
+    return [k for k, v in run.terms.items() if k not in ("baselining", "branches") and v.startswith("ON")]
+
+
+def composition(plans: Sequence[BatchPlan]) -> dict[str, int]:
+    """Counts of one epoch's TRAIN plans: matched-text (state) batches, no-state batches, clip draws."""
+    state = [p for p in plans if p.matched_text]
+    return {"state_batches": len(state), "no_state_batches": len(plans) - len(state),
+            "state_clip_draws": sum(len(p.positions) for p in state),
+            "distinct_state_clips": len({c for p in state for c in p.positions})}
 
 
 def val_plans(pipe: TrainingPipeline) -> list[BatchPlan]:
@@ -827,6 +867,7 @@ class StepResult:
     unvoiced: int
     short: int
     overflow: bool = False
+    state_windows: int = 0  # usable windows with a 7-state label
 
 
 def grad_norm(params: Sequence[torch.Tensor], max_norm: float) -> float:
@@ -878,7 +919,8 @@ def train_step(run: SeedRun, b: TrainingBatch, lam: float) -> StepResult:
         terms["contrastive"] = float(obj.contrastive.loss.detach())
     if obj.adversary is not None:
         terms.update({f"adv_{k}": float(t.loss.detach()) for k, t in obj.adversary.terms.items() if t.defined})
-    return StepResult(float(obj.total.detach()), terms, int(keep.sum()), unvoiced, short, overflow)
+    return StepResult(float(obj.total.detach()), terms, int(keep.sum()), unvoiced, short, overflow,
+                      int(x.labels.available["state"].sum()))
 
 
 # ============================================================================ validation
@@ -1159,7 +1201,7 @@ def run_seed(st: Setup, seed: int, deps: Deps, log: dict[str, Any], out: Callabl
         while state.epoch < st.epochs and state.since_best < st.settings.patience:
             epoch = state.epoch + 1
             _reseed(seed, epoch)
-            plans = train_plans(run.pipe, epoch - 1, st.tiny, out)
+            plans = train_plans(run.pipe, epoch - 1, st.tiny, lambda _line: None)  # a fallback was printed at start
             record, steps = run_epoch(st, run, state, plans, epoch, t_seed, steps_done_here, err)
             steps_done_here += steps
             state.epoch = epoch
@@ -1200,9 +1242,10 @@ def run_epoch(st: Setup, run: SeedRun, state: LoopState, plans: Sequence[BatchPl
     sums: dict[str, float] = {}
     counts: dict[str, int] = {}
     totals: list[float] = []
-    used = unvoiced = short = empty = overflow = steps = 0
+    used = unvoiced = short = empty = overflow = steps = state_windows = 0
     lam_first = lam_last = None
     epochs_left = st.epochs - epoch
+    on = loss_terms_on(run)
     for i, b in enumerate(iterate(run.pipe, plans, epoch - 1, run.num_workers)):
         lam = run.grl.value(state.global_step) if run.grl is not None else 0.0
         res = train_step(run, b, lam)
@@ -1217,6 +1260,7 @@ def run_epoch(st: Setup, run: SeedRun, state: LoopState, plans: Sequence[BatchPl
         state.global_step += 1
         overflow += res.overflow
         used += res.used
+        state_windows += res.state_windows
         totals.append(res.total)
         for k, v in res.terms.items():
             sums[k] = sums.get(k, 0.0) + v
@@ -1225,9 +1269,12 @@ def run_epoch(st: Setup, run: SeedRun, state: LoopState, plans: Sequence[BatchPl
             el = time.perf_counter() - t_seed
             done = steps_before + steps
             left = (len(plans) - (i + 1)) + epochs_left * len(plans)
-            terms = " ".join(f"{k} {v:.4f}" for k, v in res.terms.items())
+            names = on + [k for k in res.terms if k not in on]  # every ON term, defined here or not
+            terms = " ".join(f"{k} {res.terms[k]:.4f}" if k in res.terms else f"{k} n/a" for k in names)
+            defined = " ".join(f"{k} {counts.get(k, 0)}/{steps}" for k in names)
             lam_txt = f"{lam:.3f}" if run.grl is not None else "off"
             err(f"epoch {epoch}/{st.epochs} | step {state.global_step} | loss {res.total:.4f} | {terms} | "
+                f"state windows {res.state_windows}/{res.used} | steps defined {defined} | "
                 f"grl lambda {lam_txt} | elapsed {_fmt(el)} | ETA {_fmt(el / max(done, 1) * left)}")
     if empty:
         err(f"epoch {epoch}: {empty} batch(es) had no usable (voiced) window and made no optimizer step")
@@ -1247,11 +1294,17 @@ def run_epoch(st: Setup, run: SeedRun, state: LoopState, plans: Sequence[BatchPl
     run.scheduler.step()
     losses = {k: sums[k] / counts[k] for k in sums}
     losses["total"] = float(np.mean(totals)) if totals else math.nan
+    names = on + [k for k in sums if k not in on]
+    per_term = {k: {"mean": sums[k] / counts[k] if counts.get(k) else None, "steps_defined": counts.get(k, 0)}
+                for k in names}
+    comp = composition(plans)
     record = {
         "epoch": epoch,
         "train": {"losses": losses, "optimizer_steps": steps, "batches": len(plans),
                   "batches_without_usable_window": empty, "windows_used": used, "excluded_unvoiced": unvoiced,
-                  "excluded_too_short": short, "amp_overflow_skips": overflow},
+                  "excluded_too_short": short, "amp_overflow_skips": overflow,
+                  "terms": per_term, "state_windows": state_windows, "no_state_windows": used - state_windows,
+                  "state_batches": comp["state_batches"], "no_state_batches": comp["no_state_batches"]},
         "val": {**{k: v for k, v in ev.metrics.items() if k != MONITOR}, "windows_used": ev.windows_used,
                 "excluded_unvoiced": ev.unvoiced, "excluded_too_short": ev.short},
         MONITOR: score, "improved": improved, "best_score_so_far": state.best_score,

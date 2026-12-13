@@ -90,7 +90,9 @@ def configs(**overrides: Any) -> dict[str, dict[str, Any]]:
         "model": {"window": {"length_s": 3, "hop_s": 1}},
         "train": {"seeds": [11, 12], "class_weighting": "inverse_frequency", "batch_size": 4,
                   "contrastive": {"sentences_per_batch": 1, "affects_per_sentence": 2, "clips_per_affect": 2},
-                  "augmentation": {"telephony_prob": None}},
+                  "augmentation": {"telephony_prob": None},
+                  # test values: 32 no-state train clips, 3 x 4 = 12 per epoch (epochs 0 and 1 are disjoint)
+                  "epoch": {"state_batches_per_epoch": 5, "no_state_batches_per_epoch": 3}},
         "states_mapping": {"target_states": list(STATES)},
         "telephony": {"apply": {"train_augmentation_prob": 0.5}},
     }
@@ -367,10 +369,106 @@ def test_train_uses_the_matched_text_sampler_and_keeps_no_state_clips(tmp_path: 
     for p in matched:
         rows = pipe.clips.iloc[list(p.positions)]
         assert rows["sentence_id"].nunique() == 1 and rows["state"].nunique() == 2
-    extra = {pos for p in plans if not p.matched_text for pos in p.positions}
     no_state = {i for i in pipe.positions("train") if pipe.clips.at[i, "state"] is None}
-    assert extra == no_state  # HAP / DIS training clips still reach a batch
+    extra = {pos for p in plans if not p.matched_text for pos in p.positions}
+    assert len(extra) == 12 and extra <= no_state  # 3 batches x 4 clips, without replacement
+    # HAP / DIS training clips still reach a batch: the rotation covers all 32 within 3 epochs
+    covered = {pos for e in range(3) for p in pipe.plans("train", e) if not p.matched_text for pos in p.positions}
+    assert covered == no_state
     assert all(pipe.clips.at[i, "split"] == "train" for p in plans for i in p.positions)
+
+
+# ---------------------------------------------------------------------------- epoch composition
+def _no_state(pipe: TrainingPipeline) -> set[int]:
+    return {i for i in pipe.positions("train") if pipe.clips.at[i, "state"] is None}
+
+
+@pytest.mark.parametrize("n_state, n_none", [(5, 3), (1, 0), (7, 8)])
+def test_epoch_has_exactly_the_configured_state_and_no_state_batches(tmp_path: Path, n_state: int,
+                                                                     n_none: int) -> None:
+    pipe = build(tmp_path, settings(train__epoch={"state_batches_per_epoch": n_state,
+                                                  "no_state_batches_per_epoch": n_none}))
+    no_state = _no_state(pipe)
+    for epoch in (0, 1, 2):
+        plans = pipe.plans("train", epoch)
+        state = [p for p in plans if p.matched_text]
+        extra = [p for p in plans if not p.matched_text]
+        assert (len(state), len(extra)) == (n_state, n_none)
+        assert all(len(p.positions) == 4 for p in plans)  # full batches only
+        assert all(pipe.clips.at[i, "state"] is not None for p in state for i in p.positions)
+        assert all(i in no_state for p in extra for i in p.positions)
+
+
+def test_no_state_batches_are_interleaved_evenly_not_appended(tmp_path: Path) -> None:
+    pipe = build(tmp_path)  # 5 state + 3 no-state batches
+    for epoch in (0, 1):
+        kinds = "".join("S" if p.matched_text else "N" for p in pipe.plans("train", epoch))
+        assert kinds == "SNSSNSNS", kinds  # no-state batch j sits at (j + 1/2) / 3 of the epoch
+    # the real-config shape (60 + 20): exactly one no-state batch in every 4 consecutive batches
+    s = [P.BatchPlan("train", (i,), True) for i in range(60)]
+    n = [P.BatchPlan("train", (100 + j,), False) for j in range(20)]
+    mixed = P.interleave(s, n)
+    assert [p for p in mixed if p.matched_text] == s and [p for p in mixed if not p.matched_text] == n
+    assert all(sum(not p.matched_text for p in mixed[k:k + 4]) == 1 for k in range(0, 80, 4))
+    assert P.interleave(s[:3], []) == s[:3]
+
+
+def test_sampler_passes_use_different_seeds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seeds: list[int] = []
+    real = P.MatchedTextBatchSampler
+
+    class Spy(real):  # type: ignore[misc, valid-type]
+        def __init__(self, metadata: Any, config: Any, seed: int, *a: Any, **k: Any) -> None:
+            seeds.append(seed)
+            super().__init__(metadata, config, seed, *a, **k)
+
+    monkeypatch.setattr(P, "MatchedTextBatchSampler", Spy)
+    pipe = build(tmp_path, settings(train__epoch={"state_batches_per_epoch": 9, "no_state_batches_per_epoch": 0}))
+    per_pass = len(real(pipe.clips, pipe.settings.need_sampler(), 11).epoch_batches(0))
+    assert 1 <= per_pass < 9  # so the epoch needs several passes
+    seeds.clear()
+    plans = pipe.plans("train", 0)
+    passes = -(-9 // per_pass)
+    assert seeds == [P.pass_seed(11, 0, k) for k in range(passes)] and len(set(seeds)) == passes
+    # re-drawn every pass: no batch of the epoch repeats another one
+    assert len({p.positions for p in plans}) == len(plans) == 9
+    seeds.clear()
+    pipe.plans("train", 1)
+    assert not set(seeds) & {P.pass_seed(11, 0, k) for k in range(passes)}  # epoch enters the seed too
+
+
+def test_successive_epochs_cover_different_no_state_clips(tmp_path: Path) -> None:
+    pipe = build(tmp_path)  # 32 no-state train clips, 3 x 4 = 12 drawn per epoch
+    drawn = [[i for p in pipe.plans("train", e) if not p.matched_text for i in p.positions] for e in range(3)]
+    for d in drawn:
+        assert len(d) == len(set(d)) == 12  # without replacement
+    assert not set(drawn[0]) & set(drawn[1])  # epoch 1 continues where epoch 0 stopped
+    assert set(drawn[2]) & set(drawn[0]) and set(drawn[0]) | set(drawn[1]) | set(drawn[2]) == _no_state(pipe)
+    # deterministic: the same (seed, epoch) gives the same draw
+    assert [i for p in build(tmp_path / "b").plans("train", 1) if not p.matched_text for i in p.positions] == drawn[1]
+
+
+def test_epoch_composition_refusals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pipe = build(tmp_path, settings(train__epoch={"state_batches_per_epoch": 5, "no_state_batches_per_epoch": 9}))
+    with pytest.raises(P.EpochCompositionError, match=r"no_state_batches_per_epoch is 9 .* 32 clips .* at most 8"):
+        pipe.plans("train", 0)
+    monkeypatch.setattr(P.MatchedTextBatchSampler, "epoch_batches", lambda self, epoch: [])
+    with pytest.raises(P.EpochCompositionError, match="yielded no batch"):
+        build(tmp_path / "b").plans("train", 0)
+    assert issubclass(P.EpochCompositionError, PipelineConfigError)  # exit code 2 in the training loop
+
+
+@pytest.mark.parametrize("epoch_block, missing", [
+    (None, "epoch.state_batches_per_epoch, train.yaml epoch.no_state_batches_per_epoch"),
+    ({"state_batches_per_epoch": 5}, "train.yaml epoch.no_state_batches_per_epoch"),
+    ({"state_batches_per_epoch": None, "no_state_batches_per_epoch": 3}, "train.yaml epoch.state_batches_per_epoch"),
+])
+def test_missing_epoch_keys_are_named_when_train_batches_are_planned(tmp_path: Path, epoch_block: Any,
+                                                                     missing: str) -> None:
+    pipe = build(tmp_path, settings(train__epoch=epoch_block))
+    with pytest.raises(PipelineConfigError, match=re.escape(missing)):
+        pipe.plans("train", 0)
+    assert pipe.plans("val")  # val/test do not need it
 
 
 def test_val_and_test_are_sequential_without_sampler(tmp_path: Path) -> None:
@@ -487,6 +585,9 @@ def test_real_configs_load_and_match_the_files() -> None:
                                            * t["contrastive"]["affects_per_sentence"]
                                            * t["contrastive"]["clips_per_affect"])
     assert s.need_augmentation_prob() == tel["apply"]["train_augmentation_prob"]
+    # names the key if train.yaml has no epoch block yet
+    assert s.need_epoch_composition() == (t["epoch"]["state_batches_per_epoch"],
+                                          t["epoch"]["no_state_batches_per_epoch"])
     assert s.sample_rate_hz == cfgs["data"]["audio"]["sample_rate_hz"]
     assert (s.window_samples, s.hop_samples) == (cfgs["model"]["window"]["length_s"] * s.sample_rate_hz,
                                                  cfgs["model"]["window"]["hop_s"] * s.sample_rate_hz)

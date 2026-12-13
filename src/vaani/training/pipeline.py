@@ -15,7 +15,8 @@ Settings (configs/*.yaml only):
 - model.yaml: ``window.length_s`` / ``window.hop_s`` (3 s / 1 s, spec);
 - states_mapping.yaml: ``target_states`` (state index = position in this list);
 - train.yaml: ``seeds`` (the run seed must be one of them), ``class_weighting``, ``batch_size``,
-  ``contrastive.*`` (sampler group sizes);
+  ``contrastive.*`` (sampler group sizes), ``epoch.state_batches_per_epoch`` /
+  ``epoch.no_state_batches_per_epoch`` (TRAIN epoch composition);
 - telephony.yaml: ``apply.train_augmentation_prob`` (and the chain settings when it is > 0).
 A needed key that is null raises :class:`PipelineConfigError` naming the key, when the part that
 needs it is used (e.g. class weights need ``class_weighting``; val/test batches need ``batch_size``).
@@ -46,9 +47,15 @@ src/vaani/training/feature_provider.py) is also given the framed window audio an
 augmentation, so Branch B is computed from exactly the audio Branch A sees.
 
 Batches:
-- TRAIN: the matched-text sampler's batches for (run seed, epoch), then the training clips the
-  sampler never yields (clips with no state label) in extra seeded batches of ``batch_size``
-  clips (``matched_text=False``), so their arousal/valence/distress losses still count.
+- TRAIN (one epoch): exactly ``epoch.state_batches_per_epoch`` matched-text batches, from repeated
+  passes of the matched-text sampler (pass k seeded by (run seed, epoch, k), so sentence groups,
+  affects and clips are re-drawn each pass), truncated to that number; a pass with no batch is
+  refused (:class:`EpochCompositionError`). Plus exactly ``epoch.no_state_batches_per_epoch``
+  full batches of the training clips with no state label (``matched_text=False``, so their
+  arousal/valence/distress losses count), drawn without replacement from one run permutation
+  that rotates: each epoch takes the next clips after the previous epoch's. The no-state batches
+  are interleaved evenly among the state batches (not appended). A clip may appear in more
+  than one state batch of an epoch (different passes).
 - VAL / TEST: clips in clip_id order, ``batch_size`` clips per batch, no sampler, no augmentation.
 Telephony augmentation is applied to TRAIN clips only, with probability
 ``apply.train_augmentation_prob`` per (run seed, epoch, clip).
@@ -100,6 +107,10 @@ class PipelineConfigError(ValueError):
     """A needed config value is null or invalid (the message names the key)."""
 
 
+class EpochCompositionError(PipelineConfigError):
+    """The training data cannot fill the configured epoch (train.yaml ``epoch`` block)."""
+
+
 # ============================================================================ settings
 @dataclass(frozen=True)
 class PipelineSettings:
@@ -117,6 +128,8 @@ class PipelineSettings:
     sampler: SamplerConfig | None = None
     train_augmentation_prob: float | None = None
     sampler_error: str | None = None
+    state_batches_per_epoch: int | None = None
+    no_state_batches_per_epoch: int | None = None
 
     @property
     def window_samples(self) -> int:
@@ -179,9 +192,18 @@ class PipelineSettings:
         if other is not None and prob is not None and other != prob:
             raise PipelineConfigError("train.yaml augmentation.telephony_prob and telephony.yaml "
                                       "apply.train_augmentation_prob disagree; set one value (telephony.yaml is used)")
+        ep = train.get("epoch") or {}
+        if not isinstance(ep, Mapping):
+            raise PipelineConfigError("train.yaml epoch must be a mapping with state_batches_per_epoch and "
+                                      "no_state_batches_per_epoch")
+        n_state, n_none = ep.get("state_batches_per_epoch"), ep.get("no_state_batches_per_epoch")
+        if n_state is not None and (isinstance(n_state, bool) or not isinstance(n_state, int) or n_state < 1):
+            raise PipelineConfigError("train.yaml epoch.state_batches_per_epoch must be an integer >= 1")
+        if n_none is not None and (isinstance(n_none, bool) or not isinstance(n_none, int) or n_none < 0):
+            raise PipelineConfigError("train.yaml epoch.no_state_batches_per_epoch must be an integer >= 0")
         s = cls(seed, tuple(states), sr, float(needed["model.yaml window.length_s"]),
                 float(needed["model.yaml window.hop_s"]), tuple(needed["data.yaml subgroups.age_band_edges"]),
-                enabled, cw, bs, sampler, None if prob is None else float(prob), sampler_error)
+                enabled, cw, bs, sampler, None if prob is None else float(prob), sampler_error, n_state, n_none)
         _ = s.window_samples, s.hop_samples  # validate exact sample counts now
         return s
 
@@ -194,6 +216,15 @@ class PipelineSettings:
         if self.sampler is None:
             raise PipelineConfigError(self.sampler_error or "train.yaml contrastive.* must be set")
         return self.sampler
+
+    def need_epoch_composition(self) -> tuple[int, int]:
+        """(state batches, no-state batches) per training epoch (train.yaml ``epoch`` block)."""
+        nulls = [f"train.yaml epoch.{k}" for k, v in (("state_batches_per_epoch", self.state_batches_per_epoch),
+                                                      ("no_state_batches_per_epoch", self.no_state_batches_per_epoch))
+                 if v is None]
+        if nulls:
+            raise PipelineConfigError(f"{', '.join(nulls)} must be set (currently null or missing)")
+        return self.state_batches_per_epoch, self.no_state_batches_per_epoch  # type: ignore[return-value]
 
     def need_augmentation_prob(self) -> float:
         if self.train_augmentation_prob is None:
@@ -514,6 +545,19 @@ def _crc(s: str) -> int:
     return zlib.crc32(s.encode("utf-8"))
 
 
+def pass_seed(seed: int, epoch: int, k: int) -> int:
+    """Sampler seed of pass ``k`` of ``epoch`` (derived from the run seed)."""
+    return int(np.random.SeedSequence([seed, epoch, k]).generate_state(1)[0])
+
+
+def interleave(state: Sequence[BatchPlan], no_state: Sequence[BatchPlan]) -> list[BatchPlan]:
+    """Spread ``no_state`` evenly among ``state``: batch i of n sits at (i + 1/2) / n of the epoch
+    (exact integer comparison; a state batch goes first on a tie). Order within each list is kept."""
+    s, m = len(state), len(no_state)
+    keys = [((2 * i + 1) * m, 0, i) for i in range(s)] + [((2 * j + 1) * s, 1, j) for j in range(m)]
+    return [state[i] if kind == 0 else no_state[i] for _, kind, i in sorted(keys)]
+
+
 class TrainingPipeline:
     """Splits + labelled table -> deterministic batches (see the module docstring)."""
 
@@ -573,15 +617,51 @@ class TrainingPipeline:
             size = self.settings.need_batch_size()
             pos = self.positions(partition)  # clips are sorted by clip_id
             return [BatchPlan(partition, tuple(pos[i:i + size]), False) for i in range(0, len(pos), size)]
-        sampler = MatchedTextBatchSampler(self.clips, self.settings.need_sampler(), self.settings.seed)
-        plans = [BatchPlan(TRAIN, b.indices, b.matched_text) for b in sampler.epoch_batches(epoch)]
-        no_state = [p for p in self.positions(TRAIN) if self.clips.at[p, "state"] is None]
-        if no_state:
-            size = self.settings.need_batch_size()
-            rng = np.random.default_rng([self.settings.seed, epoch, 1])
-            order = [no_state[i] for i in rng.permutation(len(no_state))]
-            plans += [BatchPlan(TRAIN, tuple(order[i:i + size]), False) for i in range(0, len(order), size)]
-        return plans
+        n_state, n_none = self.settings.need_epoch_composition()
+        return interleave(self.state_plans(epoch, n_state), self.no_state_plans(epoch, n_none))
+
+    def state_plans(self, epoch: int, count: int) -> list[BatchPlan]:
+        """``count`` matched-text batches for ``epoch``: repeated passes of the matched-text sampler,
+        pass k seeded by (run seed, epoch, k), truncated to exactly ``count``."""
+        cfg = self.settings.need_sampler()
+        out: list[BatchPlan] = []
+        k = 0
+        while len(out) < count:
+            sampler = MatchedTextBatchSampler(self.clips, cfg, pass_seed(self.settings.seed, epoch, k))
+            batches = sampler.epoch_batches(epoch)
+            if not batches:
+                raise EpochCompositionError(
+                    f"the matched-text sampler yielded no batch (epoch {epoch}, pass {k}): the training split has "
+                    "too few state-labelled clips for one batch with the train.yaml contrastive settings")
+            out += [BatchPlan(TRAIN, b.indices, b.matched_text) for b in batches]
+            k += 1
+        return out[:count]
+
+    def no_state_clips(self) -> list[int]:
+        """Positions of the TRAIN clips with no state label, in clip_id order."""
+        return [p for p in self.positions(TRAIN) if self.clips.at[p, "state"] is None]
+
+    def no_state_plans(self, epoch: int, count: int) -> list[BatchPlan]:
+        """``count`` full batches of TRAIN clips with no state label, drawn without replacement.
+
+        One permutation of those clips per run (run seed); epoch e takes the next ``count *
+        batch_size`` clips of it, wrapping around, starting where epoch e-1 stopped, so successive
+        epochs cover different clips. The chosen clips are shuffled per (run seed, epoch)."""
+        if count == 0:
+            return []
+        size = self.settings.need_batch_size()
+        pool = self.no_state_clips()
+        need = count * size
+        if len(pool) < need:
+            raise EpochCompositionError(
+                f"train.yaml epoch.no_state_batches_per_epoch is {count} (x batch_size {size} = {need} clips) but "
+                f"the training split has {len(pool)} clips with no state label; at most {len(pool) // size} "
+                "batch(es) can be drawn without replacement")
+        perm = np.random.default_rng([self.settings.seed, 1]).permutation(len(pool))
+        start = (epoch * need) % len(pool)
+        take = [pool[perm[(start + i) % len(pool)]] for i in range(need)]
+        take = [take[i] for i in np.random.default_rng([self.settings.seed, epoch, 1]).permutation(need)]
+        return [BatchPlan(TRAIN, tuple(take[i:i + size]), False) for i in range(0, need, size)]
 
     # -------------------------------------------------------------- loading
     def _augment(self, clip_id: str, epoch: int) -> bool:
