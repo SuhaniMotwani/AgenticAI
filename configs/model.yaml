@@ -88,7 +88,7 @@ adversaries:
     hidden_dim: 128
   codec:
     enabled: true
-    num_classes: 3         # number of codec/channel conditions
+    num_classes: 2         # g711_mulaw, g711_alaw; clean clips are masked (pipeline), not a class
     hidden_dim: 128
 
 # Compression for CPU inference (models/distill.py, scripts/export_onnx.py)

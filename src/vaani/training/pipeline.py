@@ -221,9 +221,21 @@ def _blank(v: Any) -> bool:
     return v is None or (isinstance(v, float) and math.isnan(v)) or (isinstance(v, str) and not v.strip())
 
 
-def read_split_files(splits_dir: Path, enabled: Sequence[str]) -> tuple[pd.DataFrame, set[str], list[str]]:
+def _check_partitions(partitions: Sequence[str]) -> tuple[str, ...]:
+    parts = tuple(partitions)
+    if not parts or len(set(parts)) != len(parts) or not set(parts) <= set(PARTITIONS):
+        raise ValueError(f"partitions must be distinct names from {PARTITIONS}")
+    return tuple(p for p in PARTITIONS if p in parts)
+
+
+def read_split_files(splits_dir: Path, enabled: Sequence[str],
+                     partitions: Sequence[str] = PARTITIONS) -> tuple[pd.DataFrame, set[str], list[str]]:
     """(clip_id, speaker_id, partition) for the enabled datasets, the excluded clip ids, and
-    the enabled datasets held out as cross-corpus (no train/val/test files)."""
+    the enabled datasets held out as cross-corpus (no train/val/test files).
+
+    Only the split files of ``partitions`` are looked at and opened (training passes
+    ("train", "val"), so the test split files are never opened)."""
+    parts = _check_partitions(partitions)
     d = Path(splits_dir)
     excluded_path = d / EXCLUDED_NAME
     if not excluded_path.is_file():
@@ -231,7 +243,7 @@ def read_split_files(splits_dir: Path, enabled: Sequence[str]) -> tuple[pd.DataF
     excluded = set(pd.read_csv(excluded_path, dtype=str, keep_default_na=False)["clip_id"])
     frames, held_out = [], []
     for dataset in enabled:
-        names = [f"{p}_{dataset}.csv" for p in PARTITIONS]
+        names = [f"{p}_{dataset}.csv" for p in parts]
         present = [n for n in names if (d / n).is_file()]
         cross = (d / f"crosscorpus_{dataset}.csv").is_file()
         if cross and present:
@@ -241,7 +253,7 @@ def read_split_files(splits_dir: Path, enabled: Sequence[str]) -> tuple[pd.DataF
             continue
         if len(present) != len(names):
             raise PipelineError(f"{dataset}: missing split files {sorted(set(names) - set(present))}")
-        for part, name in zip(PARTITIONS, names):
+        for part, name in zip(parts, names):
             df = pd.read_csv(d / name, dtype=str, keep_default_na=False)
             if list(df.columns) != ["clip_id", "speaker_id"]:
                 raise PipelineError(f"{name} must have exactly the columns clip_id, speaker_id")
@@ -444,6 +456,18 @@ class RawAudioProvider:
         return load_mono_resampled(self.roots[clip["dataset"]], clip["path"], self.sample_rate)
 
 
+class TelephonyAugmenter:
+    """Augmenter around ``TelephonySimulator``; a class (not a closure) so it pickles into
+    "spawn" DataLoader workers."""
+
+    def __init__(self, simulator: Any) -> None:
+        self.simulator = simulator
+
+    def __call__(self, audio: np.ndarray, sr: int, clip_id: str) -> tuple[np.ndarray, str]:
+        res = self.simulator.simulate(audio, sr, clip_id)
+        return res.audio.astype(np.float32), res.codec_used
+
+
 def telephony_augmenter(telephony_cfg: Mapping[str, Any], sample_rate: int) -> tuple[Augmenter, tuple[str, ...]]:
     """An augmenter from configs/telephony.yaml (needs ffmpeg) and its codec class list."""
     from vaani.audio.telephony import TelephonyConfig, TelephonyConfigError, TelephonySimulator
@@ -455,13 +479,7 @@ def telephony_augmenter(telephony_cfg: Mapping[str, Any], sample_rate: int) -> t
     if cfg.output_hz != sample_rate or cfg.input_hz != sample_rate:
         raise PipelineConfigError("telephony.yaml sample_rates.input_hz/output_hz must equal data.yaml "
                                   "audio.sample_rate_hz")
-    sim = TelephonySimulator(cfg)
-
-    def run(audio: np.ndarray, sr: int, clip_id: str) -> tuple[np.ndarray, str]:
-        res = sim.simulate(audio, sr, clip_id)
-        return res.audio.astype(np.float32), res.codec_used
-
-    return run, tuple(sorted(set(cfg.codec_choices) | {cfg.fallback}))
+    return TelephonyAugmenter(TelephonySimulator(cfg)), tuple(sorted(set(cfg.codec_choices) | {cfg.fallback}))
 
 
 # ============================================================================ batches
@@ -502,11 +520,15 @@ class TrainingPipeline:
     def __init__(self, table: pd.DataFrame, splits_dir: Path, settings: PipelineSettings, *,
                  features: FeatureProvider | AudioFeatureProvider, waveforms: WaveformProvider,
                  augmenter: Augmenter | None = None,
-                 codec_classes: Sequence[str] | None = None, lexical_provider: Any = None) -> None:
+                 codec_classes: Sequence[str] | None = None, lexical_provider: Any = None,
+                 partitions: Sequence[str] = PARTITIONS) -> None:
+        """``partitions``: the split files to read (default all three); a partition not read has
+        no clips. Training passes ("train", "val") so the test split files are never opened."""
         if lexical_provider is not None:
             raise NotImplementedError("lexical (word/phoneme-bag) adversary targets are built in a later prompt")
         self.settings = settings
-        rows, excluded, self.held_out = read_split_files(splits_dir, settings.enabled)
+        self.partitions = _check_partitions(partitions)
+        rows, excluded, self.held_out = read_split_files(splits_dir, settings.enabled, self.partitions)
         self.clips = assemble(table, rows, excluded, settings)
         self.features = features
         self.waveforms = waveforms
@@ -524,8 +546,9 @@ class TrainingPipeline:
     def from_root(cls, root: Path, seed: int, *, features: FeatureProvider | AudioFeatureProvider,
                   waveforms: WaveformProvider | None = None,
                   augmenter: Augmenter | None = None, codec_classes: Sequence[str] | None = None,
-                  configs_dir: Path | None = None) -> TrainingPipeline:
-        """Read configs/, data/processed/metadata_labelled.csv and data/splits/ under ``root``."""
+                  configs_dir: Path | None = None, partitions: Sequence[str] = PARTITIONS) -> TrainingPipeline:
+        """Read configs/, data/processed/metadata_labelled.csv and data/splits/ under ``root``
+        (only the split files of ``partitions``)."""
         cfgs = read_configs(configs_dir or Path(root) / "configs")
         settings = PipelineSettings.from_configs(seed=seed, **cfgs)
         source = Path(root) / "data" / "processed" / "metadata_labelled.csv"
@@ -536,7 +559,7 @@ class TrainingPipeline:
             augmenter, codec_classes = telephony_augmenter(cfgs["telephony"], settings.sample_rate_hz)
         return cls(table, Path(root) / "data" / "splits", settings, features=features,
                    waveforms=waveforms or RawAudioProvider(cfgs["data"], settings.sample_rate_hz),
-                   augmenter=augmenter, codec_classes=codec_classes)
+                   augmenter=augmenter, codec_classes=codec_classes, partitions=partitions)
 
     # -------------------------------------------------------------- plans
     def positions(self, partition: str) -> list[int]:

@@ -267,6 +267,39 @@ def test_missing_split_files_and_crosscorpus_conflict(tmp_path: Path) -> None:
         build(tmp_path, table=t, write=False)
 
 
+def test_partitions_limit_the_split_files_opened(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+
+    t = fake_table()
+    write_splits(tmp_path / "splits", t)
+    opened: list[str] = []
+    real_open = builtins.open
+
+    def spy(file: Any, *a: Any, **k: Any) -> Any:
+        opened.append(Path(str(file)).name)
+        return real_open(file, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", spy)
+    monkeypatch.setattr(io, "open", spy)
+    (tmp_path / "splits" / "test_crema_d.csv").unlink()  # not needed, not looked for
+    pipe = TrainingPipeline(t, tmp_path / "splits", settings(), features=features, waveforms=wave,
+                            augmenter=FakeAugmenter(), codec_classes=("g711_alaw", "g711_mulaw"),
+                            partitions=("val", "train"))
+    assert "train_crema_d.csv" in opened and "val_crema_d.csv" in opened
+    assert not [n for n in opened if n.startswith("test_")]
+    assert pipe.partitions == ("train", "val") and pipe.positions("test") == [] and pipe.plans("test") == []
+    assert set(pipe.clips["split"]) == {"train", "val"}
+    with pytest.raises(ValueError, match="partitions"):
+        TrainingPipeline(t, tmp_path / "splits", settings(), features=features, waveforms=wave, partitions=("dev",))
+
+
+def test_telephony_augmenter_class_pickles() -> None:
+    import pickle
+
+    aug = P.TelephonyAugmenter(simulator="placeholder")  # the simulator itself needs ffmpeg; only pickling is checked
+    assert pickle.loads(pickle.dumps(aug)).simulator == "placeholder"
+
+
 def test_state_not_in_target_states_is_refused(tmp_path: Path) -> None:
     with pytest.raises(PipelineError, match="not in states_mapping.yaml target_states"):
         build(tmp_path, settings(states_mapping__target_states=["calm", "angry"]))

@@ -364,12 +364,12 @@ def test_statistics_must_match_branch_b_and_input_dim(tmp_path: Path) -> None:
 
 # ============================================================================ population statistics script
 def load_script() -> Any:
-    import importlib.util
+    """The script as a regular module (registered in sys.modules, so worker processes can import it)."""
+    import importlib
 
-    spec = importlib.util.spec_from_file_location("compute_population_stats", SCRIPT)
-    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-    spec.loader.exec_module(mod)  # type: ignore[union-attr]
-    return mod
+    if str(SCRIPT.parent) not in sys.path:
+        sys.path.insert(0, str(SCRIPT.parent))
+    return importlib.import_module("compute_population_stats")
 
 
 # clip -> (speaker, partition, amplitude, seconds); amplitude 0 = digital silence
@@ -388,6 +388,8 @@ def fake_repo(tmp_path: Path, **overrides: Any) -> Path:
     (root / "configs").mkdir(parents=True)
     for name, cfg in configs(**overrides).items():
         (root / "configs" / f"{name}.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    # TEST VALUE: one worker (in-process) for these script tests; parallel runs: test_population_stats_script.py
+    (root / "configs" / "train.yaml").write_text(yaml.safe_dump({"num_workers": 1}), encoding="utf-8")
     splits = root / "data" / "splits"
     splits.mkdir(parents=True)
     for part in ("train", "val", "test"):

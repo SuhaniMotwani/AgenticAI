@@ -53,7 +53,7 @@ grl_schedule:
   shape: linear                 # one of: constant | linear  (constant: lambda_end at every step)
   lambda_start: 0.0          # linear only: lambda at step 0
   lambda_end: 1.0            # lambda after the ramp (constant: at every step)
-  ramp_steps: 3000            # linear only: optimizer steps from lambda_start to lambda_end
+  ramp_steps: 1000            # linear only: optimizer steps from lambda_start to lambda_end
 
 # Supervised-contrastive loss on matched-text batches (P4.6). Loss: models/losses.py
 # (supervised_contrastive_loss); sampler: training/datasets.py (MatchedTextBatchSampler).
