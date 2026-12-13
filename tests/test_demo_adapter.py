@@ -112,6 +112,24 @@ def test_fixture_updates_have_the_schema_keys_and_types() -> None:
         assert not (latched and u["action"] in ("CONTINUE", "OFFER_RESTRUCTURING"))
 
 
+def test_default_fixture_holds_each_safety_station_for_several_seconds() -> None:
+    """D3: a presenter can point at each station. Measured on the default SAMPLE call (45 s, one
+    update per second); the states still come from the real FSM on the SAMPLE-ONLY config."""
+    for clips in (("a",), ("a", "b")):
+        a = [u for u in fixture(clips=clips) if u["clip"] == "a"]
+        runs: list[list[Any]] = []
+        for u in a:
+            if runs and runs[-1][0] == u["fsm_state"]:
+                runs[-1][2] = u["t_s"]
+            else:
+                runs.append([u["fsm_state"], u["t_s"], u["t_s"]])
+        assert [r[0] for r in runs] == ["NORMAL", "CAUTION", "DISTRESS_LATCH", "HANDOFF"], runs  # each once, in order
+        assert all(end - start + 1 >= 8 for _, start, end in runs), runs  # >= 8 updates (8 s) at each station
+        assert all(u["source"] == "sample" for u in a)
+    assert A.SAMPLE_SAFETY_CONFIG["handoff"]["delay_s"] == 8  # SAMPLE value (the engine refuses this config)
+    assert A.is_sample_safety_config(A.SAMPLE_SAFETY_CONFIG)
+
+
 def test_fixture_is_deterministic_and_always_sample() -> None:
     assert fixture(seed=3) == fixture(seed=3)
     assert fixture(seed=3) != fixture(seed=4)
@@ -382,8 +400,15 @@ def test_server_static_scenes_restart_and_no_path_escape(running: Callable[..., 
     for bad in ("/../secret.txt", "/%2e%2e/secret.txt", "/..%2fsecret.txt", "/missing.js"):
         assert _get(port, bad)[0] == 404, bad
     assert json.loads(_get(port, "/scenes")[2]) == {"scenes": []}
+    # D3: /scenes checks the file and sends the scene list without paths (no longer the raw file)
+    (tmp_path / "scenes.json").write_text('{"format": "vaani-demo-scenes-v1", "audio_root": "", "scenes": [{"id": '
+                                          '"s1", "title": "one", "source": "fixture", "pair": false}]}',
+                                          encoding="utf-8")
+    assert json.loads(_get(port, "/scenes")[2]) == {"scenes": [
+        {"id": "s1", "title": "one", "source": "fixture", "pair": False, "playable": True, "why_not": None}]}
     (tmp_path / "scenes.json").write_text('{"scenes": [{"id": "s1"}]}', encoding="utf-8")
-    assert json.loads(_get(port, "/scenes")[2]) == {"scenes": [{"id": "s1"}]}
+    code, _, body = _get(port, "/scenes")
+    assert code == 500 and json.loads(body)["scenes"] == []  # an unchecked file is refused, not passed through
     first = [json.loads(d) for n, d in _events(port) if n == "update"]
     code, _, body = _get(port, "/restart", "POST")
     assert code == 200 and json.loads(body) == {"restarted": True}

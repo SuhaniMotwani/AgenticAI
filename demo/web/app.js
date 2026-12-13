@@ -1,19 +1,27 @@
 // VAANI-Safe demo page: wires the /events stream to the store and the renderers.
 // Plain ES modules, no framework, no build step, nothing loaded from outside this folder.
 // `?source=fixture` (optionally `&pair=1`) asks the local server for its SAMPLE DATA fixture,
-// so the page can be built without a checkpoint.
+// so the page can be built without a checkpoint. `?scene=<id>` plays a presenter scene of
+// demo/scenes.json (keys N / P step through them).
 //
 // The page DISPLAYS what arrives. It never computes a safety state or an action: fsm_state,
 // action, reason codes and audit entries are shown exactly as received.
 //
-// Layout (D2b): a slim sticky status bar; section 1 is the first screen (header, paper roll,
-// caption, the one safety strip); sections 2-7 follow. Keys: Space pause / resume the display,
-// R restart, F full screen, 1-7 jump to a section, ? help.
+// Layout: a slim sticky status bar; section 1 is the first screen (header, paper roll,
+// caption, the one safety strip); sections 2-7 follow. Keys: N / P scene, Space pause /
+// resume the display, R restart, F full screen, 1-7 jump to a section, E ethics (6),
+// M machine room (4), ? help.
 
-import { caption, distressTrend, fmtSigned, isSample, planeNote, statusParts, warmupText } from "./js/format.js";
-import { buildGauge, renderClock, renderConn, renderLatency, renderStamp } from "./js/header.js";
 import {
-  renderAudit, renderClipSwitch, renderDocket, renderLegend, renderLimits, renderRatchet, renderStripAction,
+  baselineText, caption, distressTrend, fmtSigned, isSample, pairCheck, planeNote, sceneLabel, statusParts,
+  stepScene, warmupText,
+} from "./js/format.js";
+import { buildGauge, renderClock, renderConn, renderLatency, renderStamp } from "./js/header.js";
+import { columnAt, drawTiming, rawJson, renderLog, renderStages } from "./js/hood.js";
+import { drawPairRibbon, sentenceText } from "./js/pair.js";
+import {
+  renderAudit, renderClipSwitch, renderDeviations, renderDocket, renderEthicsLive, renderLegend, renderLimits,
+  renderRatchet, renderScope, renderStripAction,
 } from "./js/panels.js";
 import { readPalette } from "./js/patterns.js";
 import { drawPlane } from "./js/plane.js";
@@ -35,9 +43,14 @@ window.addEventListener("unhandledrejection", (e) => showPageError(String(e.reas
 const params = new URLSearchParams(window.location.search);
 const fixture = params.get("source") === "fixture";
 const pair = ["1", "true"].includes(params.get("pair") || "");
-const query = fixture ? `?source=fixture${pair ? "&pair=1" : ""}` : "";
-const EVENTS_URL = `/events${query}`;
-const RESTART_URL = `/restart${query}`;
+let sceneId = params.get("scene") || null;  // a presenter scene, or null for the server's / fixture session
+// the query that picks the session: a scene, the SAMPLE fixture, or the server's own session
+function query() {
+  if (sceneId) return `?scene=${encodeURIComponent(sceneId)}`;
+  return fixture ? `?source=fixture${pair ? "&pair=1" : ""}` : "";
+}
+const eventsUrl = () => `/events${query()}`;
+const restartUrl = () => `/restart${query()}`;
 // section ids in order (keys 1-7 jump to them)
 const SECTIONS = ["live-call", "voice-map", "audit-trail", "under-the-hood", "same-sentence", "handoff", "scope"];
 
@@ -51,6 +64,11 @@ let panelsDirty = true;
 let paused = false;
 let lastFrame = performance.now();
 let stream = null;
+let scenes = [];          // from /scenes: [{id, title, source, pair, playable, why_not}]
+let explain = false;      // section 4: one plain sentence under each stage name
+let logUpdates = [];      // the updates behind the log lines (for the raw-JSON hover)
+let chartGeom = null;     // the time chart's columns (for the raw-JSON hover)
+let chartHover = -1;
 
 const dpr = () => window.devicePixelRatio || 1;
 
@@ -67,13 +85,23 @@ function planeClips() {
   return [currentClip()];
 }
 
+// the two columns of section 5: clip a and clip b (null where there is none)
+function pairClips() {
+  const ids = clipIds(store);
+  return [ids[0], ids[1]].map((id) => (id === undefined ? null : store.clips.get(id)));
+}
+
 function renderStatusBar(u) {
   const s = statusParts(u);
   $("sb-state").textContent = s.state;
   $("sb-action").textContent = s.action;
   $("sb-distress").textContent = s.distress;
+  $("sb-distress-item").title = s.raw;
   $("statusline").dataset.signal = String(s.signal);
   $("sb-sample").hidden = !isSample(store.meta, u) || (!store.meta && !u);
+  const scene = sceneLabel(scenes, sceneId);
+  $("sb-scene").textContent = scene;
+  $("sb-scene").hidden = !scene;
 }
 
 function renderPlanes() {
@@ -88,6 +116,31 @@ function renderPlanes() {
     $(`ro-arousal-${n}`).textContent = fmtSigned(u ? u.arousal : null);
     $(`ro-valence-${n}`).textContent = fmtSigned(u ? u.valence : null);
     $(`plane-note-${n}`).textContent = planeNote(u);
+  });
+}
+
+// 4. the machine room (the clip shown in the safety strip)
+function renderHood(clip, clipLabel) {
+  const u = clip ? clip.last : null;
+  $("hood-clip").textContent = clipLabel;
+  const base = $("hood-baseline");
+  base.textContent = u ? baselineText(u) : "";
+  base.dataset.state = u && u.baseline_warmup_done === false ? "learning" : "";
+  renderStages($("stages"), u, explain);
+  logUpdates = renderLog($("mlog"), clip);
+  renderDeviations($("hood-devs"), $("hood-dev-note"), u);
+}
+
+// 5. the matched-text pair: the same received fields per clip, side by side
+function renderPair() {
+  const [a, b] = pairClips();
+  const check = b ? pairCheck(a ? a.sentenceId : null, b.sentenceId)
+    : { ok: false, text: "one clip only: this view needs a pair (press N for a pair scene)" };
+  $("pair-check").textContent = check.text;
+  $("pair-check").dataset.ok = String(check.ok);
+  [["a", a], ["b", b]].forEach(([k, clip]) => {
+    $(`pair-sid-${k}`).textContent = sentenceText(clip);
+    renderDeviations($(`pair-devs-${k}`), $(`pair-dev-note-${k}`), clip ? clip.last : null);
   });
 }
 
@@ -108,14 +161,18 @@ function renderPanels() {
   const clipLabel = ids.length > 1 && clip ? `clip ${clip.id}` : "";
   $("strip-clip").textContent = clipLabel;
   $("audit-clip").textContent = clipLabel;
+  $("ethics-clip").textContent = clipLabel;
   renderRatchet($("ratchet"), $("latch-note"), u);
   renderStripAction($("strip-action"), $("s-action"), $("s-reasons"), u);
   renderDocket($("docket"), u);
   renderAudit($("audit"), auditTail(clip, 6));
+  renderEthicsLive($("e-state"), $("e-reasons"), u);
   renderLegend($("legend"), u, pal, dpr());
   renderLegend($("legend-scope"), u, pal, dpr());
   renderLimits($("limits"), store.meta);
   renderPlanes();
+  renderHood(clip, clipLabel);
+  renderPair();
   renderClipSwitch($("clip-switch"), ids, selected, (id) => {
     selected = id;
     panelsDirty = true;
@@ -128,7 +185,7 @@ function restart(statusNode) {
     if (statusNode) statusNode.textContent = "restart is not available for this session.";
     return;
   }
-  fetch(RESTART_URL, { method: "POST" })
+  fetch(restartUrl(), { method: "POST" })
     .then((r) => {
       if (r.ok) stream.reopen();
       else if (statusNode) statusNode.textContent = `restart refused (HTTP ${r.status}).`;
@@ -165,6 +222,8 @@ function renderEnd(note) {
 function onNewSession(meta) {
   reset(store, meta);
   shownT = null;
+  chartHover = -1;
+  $("raw-json").textContent = rawJson(null);
   panelsDirty = true;
   needsDraw = true;
   renderEnd();
@@ -195,9 +254,51 @@ function frame(now) {
   if (needsDraw) {
     drawRoll($("roll"), store, { now: shownT, pal, dpr: dpr(), selected, ids: clipIds(store) });
     planeClips().forEach((clip, i) => drawPlane($(`plane-${i + 1}`), clip, pal, dpr()));
+    chartGeom = drawTiming($("tchart"), currentClip(), pal, dpr(), chartHover);
+    pairClips().forEach((clip, i) => {
+      const k = i === 0 ? "a" : "b";
+      drawPairRibbon($(`pair-ribbon-${k}`), clip, pal, dpr());
+      drawPlane($(`pair-plane-${k}`), clip, pal, dpr());
+    });
     needsDraw = false;
   }
   window.requestAnimationFrame(frame);
+}
+
+// ------------------------------------------------------------------ presenter scenes
+function loadScenes() {
+  return fetch("/scenes")
+    .then((r) => r.json())
+    .then((d) => { scenes = Array.isArray(d.scenes) ? d.scenes : []; if (d.error) renderEnd(`scenes: ${d.error}`); })
+    .catch(() => { scenes = []; })
+    .finally(() => { panelsDirty = true; });
+}
+
+// N / P: the next playable scene in that direction (the server checks it can play first)
+function switchScene(dir) {
+  if (!scenes.length) { renderEnd("no scenes: demo/scenes.json lists none"); return; }
+  let id = sceneId;
+  let pick = null;
+  const skipped = [];
+  for (let i = 0; i < scenes.length && !pick; i++) {
+    id = stepScene(scenes, id, dir);
+    const s = scenes.find((x) => x.id === id);
+    if (s.playable) pick = s;
+    else skipped.push(`"${s.title}" (${s.why_not || "not playable"})`);
+  }
+  if (skipped.length) renderEnd(`skipped scene ${skipped.join("; ")}`);
+  if (!pick) return;
+  id = pick.id;
+  fetch(`/status?scene=${encodeURIComponent(id)}`)
+    .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+    .then(({ ok, d }) => {
+      if (!ok) { renderEnd(`scene not started: ${d.error || "refused"}`); return; }
+      sceneId = id;
+      window.history.replaceState(null, "", `${window.location.pathname}${query()}`);
+      setPaused(false);
+      stream.reopen();
+    })
+    .catch(() => renderEnd("scene not started (server unreachable)"));
 }
 
 // ------------------------------------------------------------------ keys and help
@@ -226,6 +327,13 @@ function setHelp(open) {
   if (open) $("help-close").focus();
 }
 
+function setExplain(on) {
+  explain = on;
+  $("explain-btn").setAttribute("aria-pressed", String(on));
+  panelsDirty = true;
+  if (paused) renderHood(currentClip(), $("hood-clip").textContent);  // a toggle still works while paused
+}
+
 function onKey(e) {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const tag = e.target && e.target.tagName;
@@ -239,6 +347,14 @@ function onKey(e) {
     restart($("session-end"));
   } else if (e.key === "f" || e.key === "F") {
     toggleFullscreen();
+  } else if (e.key === "n" || e.key === "N") {
+    switchScene(1);
+  } else if (e.key === "p" || e.key === "P") {
+    switchScene(-1);
+  } else if (e.key === "e" || e.key === "E") {
+    jump(6);
+  } else if (e.key === "m" || e.key === "M") {
+    jump(4);
   } else if (/^[1-7]$/.test(e.key)) {
     jump(Number(e.key));
   } else if (e.key === "?") {
@@ -246,6 +362,24 @@ function onKey(e) {
   } else if (e.key === "Escape") {
     setHelp(false);
   }
+}
+
+// raw JSON of a hovered (or focused) log line or chart column; it stays until another is hovered
+function wireRawJson() {
+  const show = (u) => { $("raw-json").textContent = rawJson(u); };
+  const fromLine = (e) => {
+    const li = e.target && e.target.closest ? e.target.closest("li[data-k]") : null;
+    if (li) show(logUpdates[Number(li.dataset.k)] || null);
+  };
+  $("mlog").addEventListener("mouseover", fromLine);
+  $("mlog").addEventListener("focusin", fromLine);
+  const chart = $("tchart");
+  chart.addEventListener("mousemove", (e) => {
+    const i = columnAt(chartGeom, e.clientX - chart.getBoundingClientRect().left);
+    if (i !== chartHover) { chartHover = i; needsDraw = true; }
+    if (i >= 0) show(chartGeom.updates[i]);
+  });
+  chart.addEventListener("mouseleave", () => { chartHover = -1; needsDraw = true; });
 }
 
 // the sticky bar's height, so section 1 fills exactly the rest of the screen
@@ -261,13 +395,19 @@ function start() {
   buildGauge($("gauge"));
   trackBarHeight();
   const ro = new ResizeObserver(() => { needsDraw = true; });
-  ro.observe($("roll").parentElement);
-  ro.observe($("plane-1").parentElement);
-  ro.observe($("plane-2").parentElement);
+  for (const id of ["roll", "plane-1", "plane-2", "tchart", "pair-ribbon-a", "pair-ribbon-b", "pair-plane-a",
+    "pair-plane-b"]) ro.observe($(id).parentElement);
   document.addEventListener("keydown", onKey);
   $("help-btn").addEventListener("click", () => setHelp($("help").hidden));
   $("help-close").addEventListener("click", () => { setHelp(false); $("help-btn").focus(); });
-  stream = connect(EVENTS_URL, {
+  $("explain-btn").addEventListener("click", () => setExplain(!explain));
+  wireRawJson();
+  loadScenes();
+  fetch("/scope")
+    .then((r) => r.json())
+    .then((d) => renderScope($("scope-items"), d, false))
+    .catch(() => renderScope($("scope-items"), null, true));
+  stream = connect(eventsUrl, {
     meta: onNewSession,
     restart: onNewSession,
     update(u) {

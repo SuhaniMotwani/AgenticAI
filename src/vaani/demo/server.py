@@ -6,7 +6,10 @@ Routes:
     GET  /events      text/event-stream: "meta", then every "update" of the session so far and
                       as it arrives, then "end" (or "error"). Starts the session on first connect.
     GET  /status      JSON: mode, banner ("SAMPLE DATA" for sample data), counts, limits
-    GET  /scenes      demo/scenes.json if present, else {"scenes": []}
+    GET  /scenes      the presenter's scene list from demo/scenes.json (checked; no paths are
+                      sent), each with "playable" and the reason when it is not; {"scenes": []}
+                      when the file is absent
+    GET  /scope       demo/scope.json (human-edited scope list) as written; {"items": null} when absent
     POST /restart     start the session again (new engine instances; not for --live)
 
 ``?source=fixture`` on /events, /status and /restart selects a SAMPLE DATA fixture session
@@ -14,6 +17,13 @@ instead of the server's own session (``&pair=1`` for the two-clip fixture), what
 the server was started with, so the page can be built without a checkpoint. It is created on
 first use; when the server itself runs --source fixture with the same pair setting, that session
 is used.
+
+``?scene=<id>`` on /events, /status and /restart selects a scene of demo/scenes.json, created
+on first use: a "fixture" scene is the SAMPLE fixture (one clip or the pair); a "replay" scene
+replays a recorded session file; an "engine" scene runs the real engine on its audio files and
+needs a server started with --source engine (the checkpoint it loaded; never --live). Scene
+files are named relative to the file's "audio_root" folder, which stays empty in the committed
+file (a presenter sets it locally); absolute paths and ".." are refused.
 
 Bound to 127.0.0.1 only (there is no host option). The server makes no outbound network call.
 Run it with scripts/run_demo.py (``main`` below).
@@ -24,13 +34,14 @@ from __future__ import annotations
 import argparse
 import errno
 import json
+import re
 import socket
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -62,6 +73,7 @@ class SessionInfo:
     # voiced seconds of the within-call baseline warm-up (model.yaml baselining.warmup_voiced_s;
     # the fixture's SAMPLE value); None when not known (replay). Display text only.
     warmup_voiced_s: float | None = None
+    scene: dict[str, Any] | None = None  # {"id", "title"} for a ?scene= session, else None
 
 
 class Session:
@@ -69,6 +81,9 @@ class Session:
 
     def __init__(self, info: SessionInfo, producer: Producer, recorder_factory: Callable[[], Any] | None = None) -> None:
         self.info = info
+        # --source engine (not --live) sets this: builds an engine session on other audio files with
+        # the checkpoint already loaded (for "engine" scenes). None for every other session.
+        self.engine_factory: Callable[[Sequence[Path], bool], Session] | None = None
         self._producer = producer
         self._recorder_factory = recorder_factory
         self._cond = threading.Condition()
@@ -167,6 +182,7 @@ class Session:
                 "started": self._started, "finished": self._finished, "error": self._error,
                 "n_updates": len(self._updates), "clips": self.info.clips, "restartable": self.info.restartable,
                 "notes": self.info.notes, "limits": list(A.LIMITS), "warmup_voiced_s": self.info.warmup_voiced_s,
+                "scene": self.info.scene,
             }
 
     def updates(self) -> list[dict[str, Any]]:
@@ -174,8 +190,77 @@ class Session:
             return list(self._updates)
 
 
+# ============================================================================ presenter scenes
+SCENE_SOURCES = ("fixture", "engine", "replay")
+SCENES_FORMAT = "vaani-demo-scenes-v1"
+_SCENE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+_SCENE_KEYS = {"id", "title", "source", "pair", "audio", "session"}
+
+
+@dataclass(frozen=True)
+class Scene:
+    """One presenter scene of demo/scenes.json (paths relative to the file's audio_root)."""
+
+    id: str
+    title: str
+    source: str  # one of SCENE_SOURCES
+    pair: bool
+    audio: tuple[str, ...] = ()  # engine: one file, or two for a pair
+    session: str | None = None  # replay: a recorded session .jsonl
+
+
+def relative_path_ok(p: Any) -> bool:
+    """A non-empty relative path with forward slashes, no drive, no root, no '..', no '~'."""
+    if not isinstance(p, str) or not p.strip() or "\\" in p or ":" in p or p.startswith(("/", "~")):
+        return False
+    return ".." not in PurePosixPath(p).parts
+
+
+def read_scenes(path: Path) -> tuple[str, list[Scene]]:
+    """(audio_root, scenes) of demo/scenes.json; a :class:`DemoError` names the first problem."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise A.DemoError(f"demo/scenes.json is not valid JSON ({type(exc).__name__})") from exc
+    if not isinstance(data, dict) or data.get("format") != SCENES_FORMAT:
+        raise A.DemoError(f"demo/scenes.json must be an object with \"format\": \"{SCENES_FORMAT}\"")
+    root = data.get("audio_root")
+    if not isinstance(root, str):
+        raise A.DemoError("demo/scenes.json \"audio_root\" must be a string (empty when not set)")
+    items = data.get("scenes")
+    if not isinstance(items, list):
+        raise A.DemoError("demo/scenes.json \"scenes\" must be a list")
+    scenes: list[Scene] = []
+    for i, s in enumerate(items):
+        where = f"demo/scenes.json scene {i + 1}"
+        if not isinstance(s, dict) or not set(s) <= _SCENE_KEYS:
+            raise A.DemoError(f"{where}: an object with only the keys {sorted(_SCENE_KEYS)}")
+        sid, title, source, pair = s.get("id"), s.get("title"), s.get("source"), s.get("pair", False)
+        if not isinstance(sid, str) or not _SCENE_ID.match(sid) or any(x.id == sid for x in scenes):
+            raise A.DemoError(f"{where}: \"id\" must be a unique lower-case code (a-z, 0-9, _ -)")
+        if not isinstance(title, str) or not title.strip() or len(title) > 80:
+            raise A.DemoError(f"{where}: \"title\" must be 1 to 80 characters")
+        if source not in SCENE_SOURCES:
+            raise A.DemoError(f"{where}: \"source\" must be one of {list(SCENE_SOURCES)}")
+        if not isinstance(pair, bool):
+            raise A.DemoError(f"{where}: \"pair\" must be true or false")
+        audio, session = s.get("audio", []), s.get("session")
+        if not isinstance(audio, list) or not all(relative_path_ok(a) for a in audio):
+            raise A.DemoError(f"{where}: \"audio\" must be a list of relative paths under audio_root")
+        if session is not None and not (relative_path_ok(session) and session.endswith(".jsonl")):
+            raise A.DemoError(f"{where}: \"session\" must be a relative .jsonl path under audio_root")
+        if source == "fixture" and (audio or session is not None):
+            raise A.DemoError(f"{where}: a fixture scene takes no audio and no session")
+        if source == "engine" and (len(audio) != (2 if pair else 1) or session is not None):
+            raise A.DemoError(f"{where}: an engine scene takes {2 if pair else 1} audio file(s) and no session")
+        if source == "replay" and (session is None or audio):
+            raise A.DemoError(f"{where}: a replay scene takes one \"session\" file and no audio")
+        scenes.append(Scene(sid, title.strip(), source, pair, tuple(audio), session))
+    return root, scenes
+
+
 # ============================================================================ HTTP
-_PLACEHOLDER = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>VAANI-Safe demo</title>
+_PLACEHOLDER ="""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>VAANI-Safe demo</title>
 <style>body{font:14px system-ui,sans-serif;margin:2em;max-width:60em}#banner{font-weight:bold;color:#a00}
 pre{background:#f4f4f4;padding:.5em;white-space:pre-wrap}</style></head><body>
 <h1>VAANI-Safe demo backend</h1><p id="banner"></p>
@@ -199,14 +284,17 @@ class DemoServer(ThreadingHTTPServer):
     allow_reuse_address = False  # a busy port must be reported, not shared
 
     def __init__(self, port: int, session: Session, web_dir: Path, scenes_path: Path, host: str = HOST,
-                 fixture_factory: Callable[[bool], Session] | None = None) -> None:
+                 fixture_factory: Callable[[bool], Session] | None = None, scope_path: Path | None = None) -> None:
         if host != HOST:
             raise ValueError(f"the demo server binds to {HOST} only")
         self.session = session
         self.web_dir = Path(web_dir).resolve()
         self.scenes_path = Path(scenes_path)
+        self.scope_path = Path(scope_path) if scope_path is not None else self.scenes_path.with_name("scope.json")
         self._fixture_factory = fixture_factory
+        self.realtime = True  # pacing of replay scenes (main() sets it from --realtime)
         self._fixtures: dict[bool, Session] = {}
+        self._scenes: dict[str, Session] = {}
         self._fixtures_lock = threading.Lock()
         if session.info.mode == "fixture":
             self._fixtures[len(session.info.clips) > 1] = session
@@ -221,9 +309,58 @@ class DemoServer(ThreadingHTTPServer):
                 self._fixtures[pair] = self._fixture_factory(pair)
             return self._fixtures[pair]
 
+    # ---- presenter scenes
+    def scenes(self) -> tuple[str, list[Scene]]:
+        """(audio_root, scenes) of demo/scenes.json; ("", []) when the file is absent."""
+        if not self.scenes_path.is_file():
+            return "", []
+        return read_scenes(self.scenes_path)
+
+    def scene_problem(self, scene: Scene, audio_root: str) -> str | None:
+        """Why ``scene`` cannot be played on this server (no path in the text), or None."""
+        if scene.source == "fixture":
+            return None if self._fixture_factory is not None or scene.pair in self._fixtures else \
+                "the fixture source is not available on this server"
+        if not audio_root:
+            return "audio_root is empty in demo/scenes.json (set it to a local folder on this machine)"
+        base = Path(audio_root)
+        files = list(scene.audio) if scene.source == "engine" else [scene.session]
+        missing = sum(not (base / f).is_file() for f in files)
+        if missing:
+            return f"{missing} of {len(files)} file(s) not found under audio_root"
+        if scene.source == "engine" and self.session.engine_factory is None:
+            return "engine scenes need the server started with --source engine and a checkpoint (not --live)"
+        return None
+
+    def scene_session(self, scene_id: str) -> Session:
+        """The session of scene ``scene_id`` (created on first use); DemoError when it cannot play."""
+        audio_root, scenes = self.scenes()
+        scene = next((s for s in scenes if s.id == scene_id), None)
+        if scene is None:
+            raise A.DemoError(f"no scene with id {scene_id!r} in demo/scenes.json")
+        why = self.scene_problem(scene, audio_root)
+        if why:
+            raise A.DemoError(f"scene {scene.id} cannot play: {why}")
+        if scene.source == "fixture":
+            sess = self.fixture_session(scene.pair)
+            assert sess is not None
+            return sess
+        with self._fixtures_lock:
+            if scene.id in self._scenes:
+                return self._scenes[scene.id]
+        base = Path(audio_root)
+        if scene.source == "replay":
+            sess = replay_session(base / str(scene.session), realtime=self.realtime)
+        else:
+            assert self.session.engine_factory is not None
+            sess = self.session.engine_factory([base / a for a in scene.audio], scene.pair)
+        sess.info.scene = {"id": scene.id, "title": scene.title}
+        with self._fixtures_lock:
+            return self._scenes.setdefault(scene.id, sess)
+
     def all_sessions(self) -> list[Session]:
         with self._fixtures_lock:
-            extra = [s for s in self._fixtures.values() if s is not self.session]
+            extra = [s for s in [*self._fixtures.values(), *self._scenes.values()] if s is not self.session]
         return [self.session, *extra]
 
 
@@ -252,41 +389,65 @@ class _Handler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:  # noqa: N802
         self.do_GET()
 
-    def _session(self) -> Session | None:
-        """The server's session, or the SAMPLE fixture session for ``?source=fixture``."""
+    def _session(self) -> tuple[Session | None, str | None]:
+        """(session, None) or (None, why): the server's session, the SAMPLE fixture session for
+        ``?source=fixture``, or a presenter scene for ``?scene=<id>``."""
         q = parse_qs(urlsplit(self.path).query)
+        scene = q.get("scene", [""])[-1]
+        if scene:
+            try:
+                return self.server.scene_session(scene), None
+            except A.DemoError as exc:
+                return None, str(exc)
         if q.get("source", [""])[-1] != "fixture":
-            return self.server.session
-        return self.server.fixture_session(q.get("pair", [""])[-1] in ("1", "true"))
+            return self.server.session, None
+        sess = self.server.fixture_session(q.get("pair", [""])[-1] in ("1", "true"))
+        return sess, None if sess is not None else "the fixture source is not available on this server"
 
     def do_GET(self) -> None:  # noqa: N802
         path = urlsplit(self.path).path
         if path in ("/events", "/status"):
-            session = self._session()
+            session, why = self._session()
             if session is None:
-                return self._json(404, {"error": "the fixture source is not available on this server"})
+                return self._json(404, {"error": why})
             return self._events(session) if path == "/events" else self._json(200, session.status())
         if path == "/scenes":
             return self._scenes()
+        if path == "/scope":
+            return self._scope()
         return self._static(path)
 
     def do_POST(self) -> None:  # noqa: N802
         if urlsplit(self.path).path != "/restart":
             return self._json(404, {"error": "not found"})
-        session = self._session()
+        session, why = self._session()
         if session is None:
-            return self._json(404, {"error": "the fixture source is not available on this server"})
+            return self._json(404, {"error": why})
         ok = session.restart()
         return self._json(200 if ok else 409, {"restarted": ok})
 
     def _scenes(self) -> None:
-        p = self.server.scenes_path
+        """The scene list without any path: id, title, source, pair, playable and why not."""
+        try:
+            audio_root, scenes = self.server.scenes()
+        except A.DemoError as exc:
+            return self._json(500, {"error": str(exc), "scenes": []})
+        out = []
+        for s in scenes:
+            why = self.server.scene_problem(s, audio_root)
+            out.append({"id": s.id, "title": s.title, "source": s.source, "pair": s.pair, "playable": why is None,
+                        "why_not": why})
+        return self._json(200, {"scenes": out})
+
+    def _scope(self) -> None:
+        """demo/scope.json exactly as written (the page renders it; nothing is added)."""
+        p = self.server.scope_path
         if not p.is_file():
-            return self._json(200, {"scenes": []})
+            return self._json(200, {"items": None})
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            return self._json(500, {"error": "demo/scenes.json is not valid JSON"})
+            return self._json(500, {"error": "demo/scope.json is not valid JSON", "items": None})
         return self._json(200, data)
 
     def _static(self, path: str) -> None:
@@ -357,10 +518,12 @@ def next_free_port(port: int, tries: int = PORT_SCAN) -> int | None:
 
 
 def make_server(port: int, session: Session, web_dir: Path, scenes_path: Path,
-                fixture_factory: Callable[[bool], Session] | None = None) -> DemoServer:
-    """Bind on 127.0.0.1:port, or raise DemoError naming the next free port."""
+                fixture_factory: Callable[[bool], Session] | None = None,
+                scope_path: Path | None = None) -> DemoServer:
+    """Bind on 127.0.0.1:port, or raise DemoError naming the next free port. ``scope_path``
+    defaults to scope.json beside the scenes file."""
     try:
-        return DemoServer(port, session, web_dir, scenes_path, fixture_factory=fixture_factory)
+        return DemoServer(port, session, web_dir, scenes_path, fixture_factory=fixture_factory, scope_path=scope_path)
     except OSError as exc:
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", -1), errno.EACCES) or "in use" in str(exc):
             nxt = next_free_port(port)
@@ -451,18 +614,7 @@ def build_session(args: argparse.Namespace, root: Path) -> tuple[Session, dict[s
             raise A.DemoError("--source replay needs --session PATH.jsonl")
         if args.record is not None:
             raise A.DemoError("--record cannot be used with --source replay (the session is already recorded)")
-        rec_header, updates = A.read_session(args.session)
-        clips = sorted({u["clip"] for u in updates})
-        info = SessionInfo("replay", A.banner_for(updates, "replay"),
-                           [{"clip": c, "sentence_id": next(u["sentence_id"] for u in updates if u["clip"] == c),
-                             "checkpoint_id": next(u["checkpoint_id"] for u in updates if u["clip"] == c)}
-                            for c in clips],
-                           notes=[f"replay of a recorded {rec_header.get('source_mode', '?')} session; no model loaded"])
-
-        def producer(emit: Emit, stop: Callable[[], bool]) -> None:
-            A.replay_updates(updates, emit, realtime=args.realtime, should_stop=stop)
-
-        return Session(info, producer), header
+        return replay_session(args.session, realtime=args.realtime), header
 
     # ---- engine
     if args.live and (args.audio or args.audio_b):
@@ -473,37 +625,93 @@ def build_session(args: argparse.Namespace, root: Path) -> tuple[Session, dict[s
         raise A.DemoError("--source engine needs --checkpoint models/checkpoints/<run>/seed_<S>")
     if not args.checkpoint.is_dir() or not (args.checkpoint / "best.pt").is_file():
         raise A.DemoError(f"checkpoint not found: {args.checkpoint} must be a folder holding best.pt")
-    sr = (cfgs["data"].get("audio") or {}).get("sample_rate_hz")
-    bch = (cfgs["streaming"].get("channels") or {}).get("borrower_channel")
     paths = [p for p in (args.audio, args.audio_b) if p is not None]
-    audio = {c: A.read_borrower_audio(p, sr, bch) for c, p in zip(("a", "b"), paths)}  # missing file -> refused
-    sids: dict[str, str | None] = {}
-    if paths:
-        meta = args.metadata or root / "data" / "processed" / "metadata_labelled.csv"
-        sids = {c: A.lookup_sentence_id(meta, p) for c, p in zip(("a", "b"), paths)}
-        if len(paths) == 2 and sids["a"] and sids["b"] and sids["a"] != sids["b"]:
-            raise A.DemoError(f"--audio and --audio-b are not a matched-text pair (sentence ids {sids['a']} and "
-                              f"{sids['b']})")
+    meta = args.metadata or root / "data" / "processed" / "metadata_labelled.csv"
+    clips_in = _read_engine_clips(cfgs, paths, meta)  # a missing file or a non-matching pair is refused here
     if args.live:
         _check_live()
     A.preflight_engine(cfgs, root)  # a null safety/streaming value stops here, before the model is loaded
     loaded = A.load_checkpoint_model(args.checkpoint, cfgs)
+    if not args.live:
+        sess = _engine_files_session(cfgs, loaded, root, clips_in, args)
+        # "engine" scenes reuse the checkpoint loaded here, on their own audio files
+        sess.engine_factory = lambda files, pair: _engine_files_session(
+            cfgs, loaded, root, _read_engine_clips(cfgs, list(files), meta), args)
+        header.update(banner=None, clips=list(clips_in[0]), checkpoint_id=loaded.checkpoint_id)
+        return sess, header
+
     window_s = float(cfgs["model"]["window"]["length_s"])
-    clips = ["a"] if args.live else list(audio)
-    ctxs = {c: A.ClipContext(c, A.SOURCE_ENGINE, loaded.checkpoint_id, names, covered, uncovered, window_s,
-                             sids.get(c)) for c in clips}
-    notes = ["distress probability is UNCALIBRATED (no validation calibration yet, P4.8)"]
-    if len(paths) == 2 and not (sids.get("a") and sids.get("b")):
-        notes.append("sentence id not found in the metadata table for at least one clip")
-    warm = (cfgs["model"].get("baselining") or {}).get("warmup_voiced_s")
-    info = SessionInfo("engine", None, [{"clip": c, "sentence_id": sids.get(c), "checkpoint_id": loaded.checkpoint_id}
-                                        for c in clips], live=args.live, restartable=not args.live, notes=notes,
-                       warmup_voiced_s=float(warm) if isinstance(warm, (int, float)) else None)
+    ctx = A.ClipContext("a", A.SOURCE_ENGINE, loaded.checkpoint_id, names, covered, uncovered, window_s, None)
+    info = SessionInfo("engine", None, [{"clip": "a", "sentence_id": None, "checkpoint_id": loaded.checkpoint_id}],
+                       live=True, restartable=False, notes=[UNCALIBRATED_NOTE], warmup_voiced_s=_warmup_s(cfgs))
 
     def producer(emit: Emit, stop: Callable[[], bool]) -> None:
-        if args.live:
-            _run_live(cfgs, loaded.model, root, ctxs["a"], emit, stop, diagnostics=args.diagnostics)
-            return
+        _run_live(cfgs, loaded.model, root, ctx, emit, stop, diagnostics=args.diagnostics)
+
+    header.update(banner=None, clips=["a"], checkpoint_id=loaded.checkpoint_id)
+    return Session(info, producer), header
+
+
+UNCALIBRATED_NOTE = "distress probability is UNCALIBRATED (no validation calibration yet, P4.8)"
+
+
+def _warmup_s(cfgs: Mapping[str, Any]) -> float | None:
+    warm = (cfgs["model"].get("baselining") or {}).get("warmup_voiced_s")
+    return float(warm) if isinstance(warm, (int, float)) else None
+
+
+def replay_session(path: Path, *, realtime: bool) -> Session:
+    """A session replaying a recorded session file (no model loaded)."""
+    rec_header, updates = A.read_session(path)
+    clips = sorted({u["clip"] for u in updates})
+    info = SessionInfo("replay", A.banner_for(updates, "replay"),
+                       [{"clip": c, "sentence_id": next(u["sentence_id"] for u in updates if u["clip"] == c),
+                         "checkpoint_id": next(u["checkpoint_id"] for u in updates if u["clip"] == c)}
+                        for c in clips],
+                       notes=[f"replay of a recorded {rec_header.get('source_mode', '?')} session; no model loaded"])
+
+    def producer(emit: Emit, stop: Callable[[], bool]) -> None:
+        A.replay_updates(updates, emit, realtime=realtime, should_stop=stop)
+
+    return Session(info, producer)
+
+
+EngineClips = tuple[dict[str, tuple[Any, Any]], dict[str, str | None]]
+
+
+def _read_engine_clips(cfgs: Mapping[str, Any], paths: Sequence[Path], metadata: Path) -> EngineClips:
+    """({clip: (borrower, agent)}, {clip: sentence id}) for one or two audio files (decoded in
+    memory); a missing file or a pair whose sentence ids differ is refused."""
+    sr = (cfgs["data"].get("audio") or {}).get("sample_rate_hz")
+    bch = (cfgs["streaming"].get("channels") or {}).get("borrower_channel")
+    audio = {c: A.read_borrower_audio(p, sr, bch) for c, p in zip(("a", "b"), paths)}  # missing file -> refused
+    sids: dict[str, str | None] = {}
+    if paths:
+        sids = {c: A.lookup_sentence_id(metadata, p) for c, p in zip(("a", "b"), paths)}
+        if len(paths) == 2 and sids["a"] and sids["b"] and sids["a"] != sids["b"]:
+            raise A.DemoError(f"--audio and --audio-b are not a matched-text pair (sentence ids {sids['a']} and "
+                              f"{sids['b']})")
+    return audio, sids
+
+
+def _engine_files_session(cfgs: Mapping[str, Any], loaded: Any, root: Path, clips_in: EngineClips,
+                          args: argparse.Namespace) -> Session:
+    """The real engine on one or two decoded audio files (a new engine per clip and per run)."""
+    audio, sids = clips_in
+    names, covered, uncovered = A.state_coverage(cfgs["states_mapping"])
+    sr = (cfgs["data"].get("audio") or {}).get("sample_rate_hz")
+    window_s = float(cfgs["model"]["window"]["length_s"])
+    clips = list(audio)
+    ctxs = {c: A.ClipContext(c, A.SOURCE_ENGINE, loaded.checkpoint_id, names, covered, uncovered, window_s,
+                             sids.get(c)) for c in clips}
+    notes = [UNCALIBRATED_NOTE]
+    if len(clips) == 2 and not (sids.get("a") and sids.get("b")):
+        notes.append("sentence id not found in the metadata table for at least one clip")
+    info = SessionInfo("engine", None, [{"clip": c, "sentence_id": sids.get(c), "checkpoint_id": loaded.checkpoint_id}
+                                        for c in clips], live=False, restartable=True, notes=notes,
+                       warmup_voiced_s=_warmup_s(cfgs))
+
+    def producer(emit: Emit, stop: Callable[[], bool]) -> None:
         errors: list[BaseException] = []
 
         def one(c: str) -> None:
@@ -524,8 +732,7 @@ def build_session(args: argparse.Namespace, root: Path) -> tuple[Session, dict[s
         if errors:
             raise errors[0]
 
-    header.update(banner=None, clips=clips, checkpoint_id=loaded.checkpoint_id)
-    return Session(info, producer), header
+    return Session(info, producer)
 
 
 def _run_live(cfgs: Mapping[str, Any], model: Any, root: Path, ctx: A.ClipContext, emit: Emit,
@@ -553,6 +760,7 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
             print(f"recording to {path.name} (folder {A.SESSIONS_DIR.as_posix()} unless a folder was given)")
         server = make_server(args.port, session, root / "demo" / "web", root / "demo" / "scenes.json",
                              fixture_factory=fixture_factory(args, root))
+        server.realtime = args.realtime
     except A.DemoError as exc:
         print(f"run_demo: {exc}", file=sys.stderr)
         return 2

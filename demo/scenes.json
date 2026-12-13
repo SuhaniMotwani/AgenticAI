@@ -1,0 +1,18 @@
+{
+  "format": "vaani-demo-scenes-v1",
+  "audio_root": "",
+  "scenes": [
+    {
+      "id": "sample-call",
+      "title": "sample call, NORMAL to HANDOFF",
+      "source": "fixture",
+      "pair": false
+    },
+    {
+      "id": "sample-pair",
+      "title": "sample pair, same sentence",
+      "source": "fixture",
+      "pair": true
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "format": "vaani-demo-scope-v1",
+  "edited_by": "human",
+  "statuses": ["done", "partial", "not attempted", "not used"],
+  "items": [
+    {
+      "name": "Paralinguistic states covered by public training data",
+      "status": "partial",
+      "note": "4 of 7 target states have public training data; the other 3 are flagged \"no training data\" on screen."
+    },
+    {
+      "name": "Agent-side monitoring (the collector's own voice)",
+      "status": "not attempted",
+      "note": "The agent channel is used for turn boundaries only; it is not analysed."
+    },
+    {
+      "name": "Borrower credibility score",
+      "status": "not attempted"
+    },
+    {
+      "name": "Hindi or a second language",
+      "status": "not attempted"
+    },
+    {
+      "name": "Model distillation and int8 quantisation",
+      "status": "not attempted"
+    },
+    {
+      "name": "Self-recorded, consented evaluation set",
+      "status": "not attempted"
+    },
+    {
+      "name": "AMR-NB telephone codec in the telephony simulation",
+      "status": "not used",
+      "note": "The AMR-NB encoder is missing from the ffmpeg builds used; G.711 only (configs/telephony.yaml)."
+    }
+  ]
+}

@@ -18,11 +18,13 @@ from __future__ import annotations
 import colorsys
 import hashlib
 import http.client
+import importlib.util
 import json
 import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -38,7 +40,8 @@ WEB = ROOT / "demo" / "web"
 SAFETY_DIR = ROOT / "src" / "vaani" / "safety"
 SM = yaml.safe_load((ROOT / "configs" / "states_mapping.yaml").read_text(encoding="utf-8"))
 
-MODULES = ("format.js", "store.js", "patterns.js", "roll.js", "plane.js", "panels.js", "header.js", "stream.js")
+MODULES = ("format.js", "store.js", "patterns.js", "roll.js", "plane.js", "panels.js", "header.js", "stream.js",
+           "hood.js", "pair.js")
 REQUIRED = ("index.html", "app.css", "app.js", *(f"js/{m}" for m in MODULES))
 STATIONS = ("NORMAL", "CAUTION", "DISTRESS_LATCH", "HANDOFF")
 ACTIONS = ("CONTINUE", "SLOW_EMPATHISE", "OFFER_RESTRUCTURING", "HAND_OFF")
@@ -293,7 +296,7 @@ def test_sticky_status_bar_shows_state_action_and_uncalibrated_distress() -> Non
     body = bar.group(1)
     for i in ("sb-state", "sb-action", "sb-distress", "sb-sample"):
         assert f'id="{i}"' in body, i
-    assert "distress (uncalibrated)" in body and ">SAMPLE DATA<" in body
+    assert "distress (smoothed, uncalibrated)" in body and ">SAMPLE DATA<" in body  # D3 label
     assert html.index('id="topbar"') < html.index("<main>"), "the bar comes first"
     css = text("app.css")
     rule = re.search(r"\.topbar\s*\{([^}]*)\}", css).group(1)
@@ -367,6 +370,262 @@ def test_label_bugs_fixed_in_the_canvas_code() -> None:
     css = text("app.css")
     assert "text-overflow" not in css, "long strings wrap, never truncate"
     assert re.search(r"\[hidden\]\s*\{\s*display:\s*none\s*!important", css)
+
+
+# ============================================================================ D3: lower sections, presenter
+DEMO = ROOT / "demo"
+AUDIO_EXT = re.compile(r"\.(wav|mp3|flac|m4a|ogg|opus|amr|aac|wma|aiff|webm|mp4|pt|ckpt|csv|jsonl)\b", re.I)
+ABS_PATH = re.compile(r"""(^|["'\s])([A-Za-z]:[\\/]|/|~|\\\\)|\\|\b(Users|home|Desktop|Documents|Downloads)\b""")
+
+
+def _json_strings(obj: Any) -> list[str]:
+    if isinstance(obj, str):
+        return [obj]
+    if isinstance(obj, dict):
+        return [s for k, v in obj.items() for s in (*_json_strings(k), *_json_strings(v))]
+    if isinstance(obj, list):
+        return [s for v in obj for s in _json_strings(v)]
+    return []
+
+
+def test_scenes_json_is_valid_with_no_paths_and_no_audio() -> None:
+    raw = (DEMO / "scenes.json").read_text(encoding="utf-8")
+    data = json.loads(raw)
+    assert data["audio_root"] == "", "audio_root stays empty in the committed file (set it locally)"
+    root, scenes = S.read_scenes(DEMO / "scenes.json")  # the server's own checks
+    assert root == "" and len(scenes) >= 2
+    fixtures = [s for s in scenes if s.source == "fixture"]
+    assert {s.pair for s in fixtures} == {False, True}, "the two default fixture scenes: one clip and the pair"
+    for s in _json_strings(data):
+        assert not ABS_PATH.search(s), f"no absolute path or personal folder: {s!r}"
+        assert not AUDIO_EXT.search(s), f"no audio, data or weight file named: {s!r}"
+        assert not re.search(r"https?://", s, re.I)
+    for bad in ("C:/calls/a.wav", "/home/x/a.wav", "../a.wav", "a\\b.wav", "~/a.wav", "", "d:a.wav"):
+        assert not S.relative_path_ok(bad), bad
+    assert S.relative_path_ok("pair_01/a.wav")
+
+
+def test_read_scenes_refuses_bad_files(tmp_path: Path) -> None:
+    base = {"format": "vaani-demo-scenes-v1", "audio_root": ""}
+    cases = [
+        {**base, "scenes": [{"id": "x", "title": "t", "source": "engine", "pair": False, "audio": ["/abs/a.wav"]}]},
+        {**base, "scenes": [{"id": "x", "title": "t", "source": "engine", "pair": True, "audio": ["a.wav"]}]},
+        {**base, "scenes": [{"id": "x", "title": "t", "source": "replay", "pair": False, "session": "../s.jsonl"}]},
+        {**base, "scenes": [{"id": "x", "title": "t", "source": "fixture", "pair": False, "audio": ["a.wav"]}]},
+        {**base, "scenes": [{"id": "x", "title": "t", "source": "live", "pair": False}]},
+        {**base, "scenes": [{"id": "X Y", "title": "t", "source": "fixture", "pair": False}]},
+        {**base, "scenes": [{"id": "x", "title": "t", "source": "fixture", "pair": False, "text": "words"}]},
+        {**base, "scenes": [{"id": "x", "title": "t", "source": "fixture"}, {"id": "x", "title": "u", "source": "fixture"}]},
+        {"audio_root": "", "scenes": []},
+    ]
+    for i, case in enumerate(cases):
+        p = tmp_path / f"s{i}.json"
+        p.write_text(json.dumps(case), encoding="utf-8")
+        with pytest.raises(A.DemoError):
+            S.read_scenes(p)
+
+
+SCOPE_EXPECTED = {  # the initial human-edited content asked for (D3): name keyword -> status
+    "states": "partial", "Agent-side monitoring": "not attempted", "credibility": "not attempted",
+    "Hindi": "not attempted", "distillation": "not attempted", "Self-recorded": "not attempted", "AMR-NB": "not used",
+}
+
+
+def test_scope_json_is_valid_and_says_what_was_asked() -> None:
+    data = json.loads((DEMO / "scope.json").read_text(encoding="utf-8"))
+    assert data["format"] == "vaani-demo-scope-v1"
+    allowed = ["done", "partial", "not attempted", "not used"]
+    assert data["statuses"] == allowed
+    m = re.search(r"export const SCOPE_STATUSES = \[([^\]]*)\]", text("js/format.js"))
+    assert m and re.findall(r'"([^"]+)"', m.group(1)) == allowed, "the page knows the same statuses"
+    items = data["items"]
+    assert all(set(it) <= {"name", "status", "note"} and it["status"] in allowed and it["name"] for it in items)
+    assert len(items) == len(SCOPE_EXPECTED)
+    for key, status in SCOPE_EXPECTED.items():
+        hits = [it for it in items if key in it["name"]]
+        assert len(hits) == 1 and hits[0]["status"] == status, (key, hits)
+    assert not any(it["status"] == "done" for it in items), "nothing is marked done yet"
+    assert "4 of 7" in json.dumps(items)
+    states = yaml.safe_load((ROOT / "configs" / "states_mapping.yaml").read_text(encoding="utf-8"))
+    _, covered, uncovered = A.state_coverage(states)
+    assert (len(covered), len(covered) + len(uncovered)) == (4, 7), "the 4 of 7 note matches states_mapping.yaml"
+    for s in _json_strings(data):
+        assert not ABS_PATH.search(s.replace("configs/telephony.yaml", "")) and not re.search(r"https?://", s)
+
+
+def test_scope_is_rendered_from_the_file_only() -> None:
+    panels = text("js/panels.js")
+    body = re.search(r"export function renderScope\(.*?\n\}", panels, re.S).group(0)
+    assert "scopeRows(data)" in body and "r.status" in body
+    assert not re.search(r"""["'`]done["'`]""", body), "the page never writes the word done itself"
+    assert '"done"' not in text("app.js") and "fetch(\"/scope\")" in text("app.js")
+    css = text("app.css")
+    assert re.search(r'\.scope-items li\[data-done="true"\]', css)
+
+
+def test_machine_room_stages_are_the_engines_own_names() -> None:
+    from vaani.streaming.engine import DIAG_STAGES
+
+    fmt = text("js/format.js")
+    m = re.search(r"export const MACHINE_STAGES = \[([^\]]*)\]", fmt)
+    assert m and tuple(re.findall(r'"(\w+)"', m.group(1))) == DIAG_STAGES, "no invented, missing or reordered stage"
+    explain = re.search(r"export const STAGE_EXPLAIN = \{(.*?)\n\};", fmt, re.S).group(1)
+    assert tuple(re.findall(r"^\s+(\w+):", explain, re.M)) == DIAG_STAGES
+    hood = text("js/hood.js")
+    assert "machineLine(u)" in hood and "JSON.stringify(u, null, 1)" in hood
+    html = _section_html(text("index.html"), "under-the-hood")
+    for must in ('id="stages"', 'id="mlog"', 'id="raw-json"', 'id="tchart"', 'id="explain-btn"', 'id="hood-devs"',
+                 'id="hood-baseline"'):
+        assert must in html, must
+    app = text("app.js")
+    assert '"mouseover"' in app and '"focusin"' in app and '"mousemove"' in app  # line and chart hover -> raw JSON
+
+
+def test_pair_section_shows_ids_ribbons_trails_and_bars() -> None:
+    html = _section_html(text("index.html"), "same-sentence")
+    for k in ("a", "b"):
+        for must in (f'id="pair-sid-{k}"', f'id="pair-ribbon-{k}"', f'id="pair-plane-{k}"', f'id="pair-devs-{k}"'):
+            assert must in html, must
+    assert html.count("what changed in the voice, not the words") == 2 and 'id="pair-check"' in html
+    assert "these clips do not share a sentence" in text("js/format.js")
+    app = text("app.js")
+    assert "pairCheck(" in app and "drawPairRibbon(" in app and 'drawPlane($(`pair-plane-${k}`)' in app
+
+
+def test_ethics_panel_lines_are_marked_for_human_check_and_numbers_come_from_the_tests() -> None:
+    html = _section_html(text("index.html"), "handoff")
+    ol = re.search(r'<ol class="ethics">(.*?)</ol>', html, re.S).group(1)
+    items = re.findall(r"<li>(.*?)</li>(\s*<!--[^>]*-->)?", ol, re.S)
+    assert len(items) == 7
+    for body, comment in items:
+        assert comment.strip() == "<!-- [HUMAN: verify before demo] -->", body
+    joined = " ".join(b for b, _ in items)
+    for must in ("safety state machine in code", "cannot step back down", "refuses to start", "audit entry",
+                 "never shows words or a transcript", "Consented and public data only"):
+        assert must in joined, must
+    # the counts on the page are the ones the model-check test enumerates (recomputed here)
+    spec = importlib.util.spec_from_file_location("mc_counts", ROOT / "tests" / "test_model_check.py")
+    mc = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mc  # its dataclasses look the module up while it loads
+    try:
+        spec.loader.exec_module(mc)
+    finally:
+        sys.modules.pop(spec.name, None)
+    single = sum(len(list(mc.all_inputs(cfg, st.last_t))) for cfg in mc.TEST_CONFIGS.values() for st in mc.starts_for(cfg))
+    seqs = len(mc.TEST_CONFIGS) * len(mc.SEQ_ALPHABET) ** mc.SEQ_DEPTH
+    assert f"{single:,} single-step cases" in joined and f"{seqs:,} length-{mc.SEQ_DEPTH} sequences" in joined
+    assert (ROOT / "tests" / "test_fuzz.py").is_file() and "MUTANTS" in (ROOT / "tests" / "test_fuzz.py").read_text(
+        encoding="utf-8")
+    live = re.search(r'<div class="ethics-live".*?</div>\s*</div>', html, re.S).group(0)
+    assert 'id="e-state"' in live and 'id="e-reasons"' in live
+    assert "renderEthicsLive($(\"e-state\"), $(\"e-reasons\"), u)" in text("app.js")
+
+
+def test_no_transcript_or_word_list_field_in_the_schema_or_the_page() -> None:
+    word_field = re.compile(r"transcri|\bwords?\b|word_?list|\basr\b|utterance|lyric|sentence_text|\btokens?\b", re.I)
+    assert not [k for k in A.UPDATE_KEYS if word_field.search(k)], A.UPDATE_KEYS
+    assert "reason_text" in A.UPDATE_KEYS  # reason CODES as text (e.g. "loudness up"), not speech
+    for p in js_files():
+        src = p.read_text(encoding="utf-8")
+        assert not re.search(r"""\.(transcript|words?|word_list|utterance|asr)\b|\[["'](transcript|words?)["']\]""",
+                             src, re.I), p.name
+    html = text("index.html")
+    assert not re.search(r"""\bid=["'][^"']*(transcript|words)""", html, re.I)
+    for f in ("scenes.json", "scope.json"):
+        data = json.loads((DEMO / f).read_text(encoding="utf-8"))
+        keys = re.findall(r'"(\w+)":', json.dumps(data))
+        assert not [k for k in keys if word_field.search(k)], (f, keys)
+
+
+def test_stamp_texts_for_the_four_sources_and_only_the_microphone_is_live() -> None:
+    fmt = text("js/format.js")
+    body = re.search(r"export function sourceStamp\(.*?\n\}", fmt, re.S).group(0)
+    assert "`LIVE ENGINE · ${ckpt || NA}`" in body and "`REPLAY · recorded engine session · ${ckpt || NA}`" in body
+    assert "`REAL MODEL · audio file, played in real time · ${ckpt || NA}`" in body
+    assert 'if (mode === "engine" && meta.live === true) return { kind: "live"' in body, \
+        "LIVE only when the source says engine on the microphone"
+    assert body.count("LIVE ENGINE") == 1, "one place only can produce LIVE"
+    assert body.index("isSample(meta, u)") < body.index("LIVE ENGINE"), "SAMPLE DATA is checked first"
+    # every kind the stamp can take has its own rule at full size (not only in the small-screen block)
+    base_css = text("app.css").split("@media (max-width", 1)[0]
+    kinds = set(re.findall(r'kind: "(\w+)"', body))
+    assert kinds == {"wait", "sample", "live", "model", "replay"}, kinds
+    for kind in kinds:
+        assert re.search(rf'\.stamp\[data-kind="{kind}"\]', base_css), kind
+    # the server reports `live` only from --live (the microphone path)
+    src = (ROOT / "src" / "vaani" / "demo" / "server.py").read_text(encoding="utf-8")
+    assert len(re.findall(r"live=True", src)) == 1 and '"live": self.info.live' in src
+
+
+def test_presenter_keys_scene_title_and_the_safety_strip_is_never_hidden() -> None:
+    app = text("app.js")
+    for k in ('e.key === "n"', 'e.key === "p"', 'e.key === "e"', 'e.key === "m"'):
+        assert k in app, k
+    assert "jump(6)" in app and "jump(4)" in app and "switchScene(1)" in app and "switchScene(-1)" in app
+    help_dl = re.search(r'<div id="help".*?</dl>', text("index.html"), re.S).group(0)
+    for k in ("N / P", "Space", "R", "F", "1 to 7", "E", "M", "?"):
+        assert f"<dt>{k}</dt>" in help_dl, k
+    bar = re.search(r"""<div id="topbar" class="topbar">(.*?)\n</div>""", text("index.html"), re.S).group(1)
+    assert 'id="sb-scene"' in bar and "sceneLabel(scenes, sceneId)" in app
+    # no toggle may hide the safety strip: no rule or script hides it or its parts
+    css = text("app.css")
+    strip_ids = ("safety-strip", "strip-action", "ratchet", "s-action", "s-reasons", "latch-note", "strip-body")
+    for sel, decl in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        if any(s in sel for s in strip_ids):
+            assert not re.search(r"display:\s*none|visibility:\s*hidden|opacity:\s*0|height:\s*0", decl), sel
+    for p in js_files():
+        src = p.read_text(encoding="utf-8")
+        assert "safety-strip" not in src and "strip-body" not in src, p.name
+        assert not re.search(r"""\$\(["'](strip-action|s-action|s-reasons|ratchet|latch-note)["']\)\.hidden""", src)
+    assert '$("sb-distress-item").title = s.raw' in app  # raw distress on hover
+
+
+def test_scope_and_scene_routes(serve: Any, tmp_path: Path) -> None:
+    args = S.parse_args(["--source", "replay", "--no-realtime"])
+    port = serve(_not_a_fixture_session(), S.fixture_factory(args, ROOT), scenes=DEMO / "scenes.json")
+    code, _, body = _get(port, "/scope")
+    assert code == 200 and json.loads(body) == json.loads((DEMO / "scope.json").read_text(encoding="utf-8"))
+    sc = json.loads(_get(port, "/scenes")[2])["scenes"]
+    assert [s["id"] for s in sc] == ["sample-call", "sample-pair"] and all(s["playable"] for s in sc)
+    assert all(set(s) == {"id", "title", "source", "pair", "playable", "why_not"} for s in sc)  # no paths sent
+    st = json.loads(_get(port, "/status?scene=sample-pair")[2])
+    assert st["mode"] == "fixture" and st["sample"] is True and len(st["clips"]) == 2
+    ups = [json.loads(d) for n, d in _events(port, "/events?scene=sample-call") if n == "update"]
+    assert ups == list(A.fixture_updates(SM)) and all(u["source"] == "sample" for u in ups)
+    assert _get(port, "/status?scene=nope")[0] == 404
+    assert _get(port, "/restart?scene=sample-call", "POST")[0] == 200
+
+
+def test_replay_and_engine_scenes(serve: Any, tmp_path: Path) -> None:
+    rec = tmp_path / "local_audio" / "rec"
+    rec.mkdir(parents=True)
+    ups = [dict(u, source="engine", checkpoint_id="test-ckpt") for u in A.fixture_updates(SM, duration_s=12)]
+    r = A.SessionRecorder(rec / "s1.jsonl", {"source_mode": "engine"})  # TEST session (temp folder only)
+    for u in ups:
+        r.write(u)
+    r.close()
+    scenes = tmp_path / "scenes.json"
+    doc = {"format": "vaani-demo-scenes-v1", "audio_root": "", "scenes": [
+        {"id": "rep", "title": "replay", "source": "replay", "pair": False, "session": "rec/s1.jsonl"},
+        {"id": "eng", "title": "engine", "source": "engine", "pair": False, "audio": ["clip_a.wav"]}]}
+    scenes.write_text(json.dumps(doc), encoding="utf-8")
+    port = serve(_not_a_fixture_session(), None, scenes=scenes)
+    sc = {s["id"]: s for s in json.loads(_get(port, "/scenes")[2])["scenes"]}
+    assert not sc["rep"]["playable"] and "audio_root is empty" in sc["rep"]["why_not"]
+    assert _get(port, "/status?scene=rep")[0] == 404
+    doc["audio_root"] = str(tmp_path / "local_audio")  # a presenter's local folder (never committed)
+    scenes.write_text(json.dumps(doc), encoding="utf-8")
+    sc = {s["id"]: s for s in json.loads(_get(port, "/scenes")[2])["scenes"]}
+    assert sc["rep"]["playable"] and not sc["eng"]["playable"] and "not found" in sc["eng"]["why_not"]
+    sent = " ".join(str(v) for s in sc.values() for v in s.values())  # parsed values (JSON escapes backslashes)
+    assert str(tmp_path) not in sent and tmp_path.name not in sent, "no path is sent to the page"
+    (tmp_path / "local_audio" / "clip_a.wav").write_bytes(b"")
+    sc = {s["id"]: s for s in json.loads(_get(port, "/scenes")[2])["scenes"]}
+    assert not sc["eng"]["playable"] and "--source engine" in sc["eng"]["why_not"]  # no engine on this server
+    st = json.loads(_get(port, "/status?scene=rep")[2])
+    assert st["mode"] == "replay" and st["sample"] is False and st["scene"] == {"id": "rep", "title": "replay"}
+    got = [json.loads(d) for n, d in _events(port, "/events?scene=rep") if n == "update"]
+    assert got == ups
 
 
 # ============================================================================ displays, never decides
@@ -464,8 +723,10 @@ check("plane note", F.planeNote(null) === "no point yet" && F.planeNote(nul) ===
 
 check("stamp sample", F.sourceStamp({ mode: "fixture", sample: true, banner: "SAMPLE DATA" }, last).text === "SAMPLE DATA");
 const eng = { ...last, source: "engine", checkpoint_id: "run1/seed_1 best epoch 3 sha256:abc" };
-check("stamp live", F.sourceStamp({ mode: "engine", sample: false, banner: null }, eng).text
+check("stamp live", F.sourceStamp({ mode: "engine", sample: false, banner: null, live: true }, eng).text
   === "LIVE ENGINE · run1/seed_1 best epoch 3 sha256:abc");
+check("stamp model", F.sourceStamp({ mode: "engine", sample: false, banner: null, live: false }, eng).text
+  === "REAL MODEL · audio file, played in real time · run1/seed_1 best epoch 3 sha256:abc");
 check("stamp sample update wins", F.sourceStamp({ mode: "replay", sample: false, banner: null }, last).text === "SAMPLE DATA");
 check("stamp waiting", F.sourceStamp(null, null).kind === "wait");
 
@@ -502,6 +763,84 @@ const uncMarks = styles.filter(([, s]) => !s.covered).map(([, s]) => s.mark);
 check("marks distinct", new Set(covMarks).size === covMarks.length && new Set(uncMarks).size === uncMarks.length
   && uncMarks.every((m) => m.startsWith("hatch")));
 check("distressed is the signal", P.stateStyle("distressed", last.state_names, last.uncovered_states).mark === "signal");
+
+// ---------------------------------------------------------------- D3
+const H = await load("hood.js");
+// stamps: the four sources; only the microphone says LIVE; a replay never says LIVE
+const engU = { ...last, source: "engine", checkpoint_id: "ckpt-X" };
+const sSample = F.sourceStamp({ mode: "fixture", sample: true, banner: "SAMPLE DATA" }, last);
+const sLive = F.sourceStamp({ mode: "engine", sample: false, banner: null, live: true }, engU);
+const sModel = F.sourceStamp({ mode: "engine", sample: false, banner: null, live: false }, engU);
+const sReplay = F.sourceStamp({ mode: "replay", sample: false, banner: null }, engU);
+check("stamp four sources", sSample.text === "SAMPLE DATA" && sLive.text === "LIVE ENGINE · ckpt-X" && sLive.kind === "live"
+  && sModel.text === "REAL MODEL · audio file, played in real time · ckpt-X" && sModel.kind === "model"
+  && sReplay.text === "REPLAY · recorded engine session · ckpt-X" && sReplay.kind === "replay");
+const files = [sModel, F.sourceStamp({ mode: "engine", sample: false, banner: null }, engU),
+  F.sourceStamp({ mode: "engine", sample: false, banner: null, live: "yes" }, engU),
+  F.sourceStamp({ mode: "engine", sample: false, banner: null, live: false, clips: [{ checkpoint_id: "c" }] }, null)];
+check("audio file never live", files.every((s) => !/LIVE/i.test(s.text) && s.kind === "model"
+  && s.text.startsWith("REAL MODEL · audio file, played in real time · ")) && files[3].text.endsWith(" · c"));
+check("sample engine stays sample", F.sourceStamp({ mode: "engine", sample: true, banner: "SAMPLE DATA", live: true }, last).text === "SAMPLE DATA");
+const replays = [sReplay, F.sourceStamp({ mode: "replay", sample: false, banner: null, live: true }, engU),
+  F.sourceStamp({ mode: "replay", sample: false, banner: null, clips: [{ checkpoint_id: "c" }] }, null),
+  F.sourceStamp({ mode: undefined, sample: false, banner: null }, engU), F.sourceStamp(null, engU)];
+check("replay never live", replays.every((s) => !/LIVE/i.test(s.text) && !/live/i.test(s.sub) && s.kind !== "live"));
+check("replay or unknown mode is never a running model", replays.every((s) => s.kind === "replay"
+  && s.text.startsWith("REPLAY · recorded engine session · ") && !/REAL MODEL/.test(s.text)));
+check("recorded sample replay stays sample", F.sourceStamp({ mode: "replay", sample: true, banner: "SAMPLE DATA" }, last).text === "SAMPLE DATA");
+// sticky bar: smoothed value shown, raw value on hover
+const spl = F.statusParts(last);
+check("bar raw on hover", spl.raw.includes(F.fmt(last.distress_prob)) && spl.raw.includes("raw distress_prob")
+  && spl.distress === F.fmt(last.smoothed.distress_prob) && F.DISTRESS_LABEL === "distress (smoothed, uncalibrated)");
+check("caption uncalibrated", F.caption(last, "rising").includes("uncalibrated"));
+// machine room: only received fields; n/a for every missing stage or field
+const bare = { t_s: 12, voiced: null, window_start_s: null, window_end_s: null, stage_timings_ms: null,
+  baseline_warmup_done: null, fsm_state: null, latency_ms: null };
+const lb = F.machineLine(bare);
+check("machine line n/a", lb === "[12.0s] voiced n/a | window n/a | stages n/a (not reported by this source) | caller baseline n/a | state n/a | total n/a");
+const timed = { ...last, stage_timings_ms: { vad: 1.25, wavlm: 150.4, extra_stage: 2 }, latency_ms: 212.2,
+  baseline_warmup_done: true, voiced: true };
+const lt = F.machineLine(timed);
+check("machine line fields", lt.startsWith(`[${last.t_s.toFixed(1)}s] voiced yes | window 3.0 s | window_assembly n/a | vad 1.3 ms`)
+  && lt.includes("| wavlm 150 ms |") && lt.includes("| model n/a |") && lt.includes("| extra_stage 2.0 ms |")
+  && lt.includes("| caller baseline learned |") && lt.includes(`| state ${last.fsm_state} |`) && lt.endsWith("| total 212 ms"));
+check("machine line no invented stage", F.stageCells({ stage_timings_ms: {} }).every((c) => c.text === "n/a" && !c.reported)
+  && F.stageCells(null).length === F.MACHINE_STAGES.length);
+check("machine line every field", F.machineLine({ ...timed, fsm_state: "Q_AS_RECEIVED" }).includes("state Q_AS_RECEIVED"));
+check("stage explain", F.MACHINE_STAGES.every((s) => typeof F.STAGE_EXPLAIN[s] === "string" && F.STAGE_EXPLAIN[s].length > 20)
+  && Object.keys(F.STAGE_EXPLAIN).length === F.MACHINE_STAGES.length);
+check("baseline words", F.baselineText({ baseline_warmup_done: true }) === "caller baseline learned"
+  && F.baselineText({ baseline_warmup_done: false }) === "still learning this caller's normal voice"
+  && F.baselineText({ baseline_warmup_done: null }) === "caller baseline n/a");
+check("deviation notes", F.deviationNote({ top_deviations: [], baseline_warmup_done: false }) === "still learning this caller's normal voice"
+  && F.deviationNote({ top_deviations: [], baseline_warmup_done: true }) === "no feature stands out"
+  && F.deviationNote({ top_deviations: null, baseline_warmup_done: true }).startsWith("n/a")
+  && F.deviationNote({ top_deviations: [{ feature: "f", z: 1 }], baseline_warmup_done: false }) === ""
+  && F.deviationNote(null) === "no update yet");
+const rows = F.deviationRows({ top_deviations: [{ feature: "f1", z: -1.5 }, { feature: "f2", z: null }] });
+check("deviation rows", rows.length === 2 && rows[0].text === "z −1.50" && rows[1].text === "z n/a" && rows[1].z === null
+  && JSON.stringify(F.deviationRows(last).map((r) => [r.feature, r.z])) === JSON.stringify(last.top_deviations.map((d) => [d.feature, d.z])));
+check("raw json", H.rawJson(last) === JSON.stringify(last, null, 1) && H.rawJson(null).includes("hover"));
+// matched-text pair
+check("pair check", F.pairCheck("s1", "s1").ok && F.pairCheck("s1", "s1").text.includes("s1")
+  && !F.pairCheck("s1", "s2").ok && F.pairCheck("s1", "s2").text === "these clips do not share a sentence"
+  && !F.pairCheck("s1", null).ok && !F.pairCheck(null, null).ok && F.pairCheck(null, "s1").text.includes("cannot confirm"));
+// scope: exactly what the file says; never "done" unless the file says done
+const scope = { items: [{ name: "a", status: "done" }, { name: "b", status: "partial", note: "n" },
+  { name: "c", status: "not attempted" }, { name: "d", status: "not used" }, { name: "e", status: "Done" },
+  { name: "f", status: "done!" }, { name: "g" }, { name: "h", status: true }, { status: "partial" }] };
+const sr = F.scopeRows(scope);
+check("scope verbatim", sr.map((r) => r.status).slice(0, 4).join("|") === "done|partial|not attempted|not used"
+  && sr[1].note === "n" && sr[8].name === "n/a");
+check("scope never better than the file", sr.every((r, i) => (r.status === "done") === (scope.items[i].status === "done")
+  && r.done === (scope.items[i].status === "done") && (scope.items[i].status === "done" || !/\bdone\b/i.test(r.status))));
+check("scope missing", F.scopeRows(null) === null && F.scopeRows({ items: null }) === null);
+// presenter scenes
+const sc = [{ id: "x", title: "one" }, { id: "y", title: "two" }];
+check("scene label", F.sceneLabel(sc, "y") === "scene 2/2 · two" && F.sceneLabel(sc, null) === ""
+  && F.sceneLabel([], "x").includes("not in the scene list"));
+check("scene steps", F.stepScene(sc, null, 1) === "x" && F.stepScene(sc, null, -1) === "y" && F.stepScene(sc, "y", 1) === "x"
+  && F.stepScene(sc, "x", -1) === "y" && F.stepScene([], null, 1) === null);
 console.log(JSON.stringify(out));
 """
 
@@ -521,7 +860,7 @@ def test_pure_modules_on_the_sample_fixture(tmp_path: Path) -> None:
     assert r.returncode == 0, r.stderr
     results = json.loads(r.stdout.strip().splitlines()[-1])
     failed = [k for k, ok in results.items() if not ok]
-    assert len(results) >= 30 and not failed, failed
+    assert len(results) >= 55 and not failed, failed
 
 
 # ============================================================================ server: ?source=fixture
@@ -575,8 +914,9 @@ def _events(port: int, path: str) -> list[tuple[str, str]]:
 def serve(no_outbound: list[Any]):
     servers: list[S.DemoServer] = []
 
-    def start(session: S.Session, factory: Any) -> int:
-        srv = S.make_server(0, session, WEB, ROOT / "demo" / "no-scenes.json", fixture_factory=factory)
+    def start(session: S.Session, factory: Any, scenes: Path = ROOT / "demo" / "no-scenes.json") -> int:
+        srv = S.make_server(0, session, WEB, scenes, fixture_factory=factory)
+        srv.realtime = False
         threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         servers.append(srv)
         return srv.server_address[1]

@@ -2,7 +2,7 @@
 // received fsm_state / action / reason codes / audit entries as they arrived; nothing here
 // computes a state or an action. textContent only (never innerHTML with received text).
 
-import { fmt, isNum, NA } from "./format.js";
+import { deviationNote, deviationRows, fmt, isNum, NA, scopeRows } from "./format.js";
 import { paintMark, stateStyle } from "./patterns.js";
 
 // the four stations, lowest to highest (display order only)
@@ -72,6 +72,61 @@ export function renderStripAction(root, actionNode, reasonsNode, u) {
   if (!codes) reasonsNode.append(el("li", NA));
   else if (codes.length === 0) reasonsNode.append(el("li", "none received"));
   else for (const c of codes) reasonsNode.append(el("li", String(c), { class: "verbatim" }));
+}
+
+// Section 6: the live line beside the ethics text: the received fsm_state and reason codes
+// exactly as received (display only, the same expressions as the strip and the docket).
+export function renderEthicsLive(stateNode, reasonsNode, u) {
+  stateNode.textContent = u && u.fsm_state != null ? String(u.fsm_state) : NA;
+  stateNode.dataset.signal = String(Boolean(u && (u.distress_alert === true || SIGNAL_STATIONS.has(u.fsm_state))));
+  reasonsNode.replaceChildren();
+  const codes = u && Array.isArray(u.fsm_reason_codes) ? u.fsm_reason_codes : null;
+  if (!codes) reasonsNode.append(el("li", NA));
+  else if (codes.length === 0) reasonsNode.append(el("li", "none received"));
+  else for (const c of codes) reasonsNode.append(el("li", String(c), { class: "verbatim" }));
+}
+
+// |z| at which a deviation bar fills its half of the track (the printed z is always the real value)
+export const DEV_SCALE = 3;
+
+// Top deviations as horizontal bars: feature name, a bar left (negative) or right (positive)
+// of the centre line, and the signed z, all from the received top_deviations.
+export function renderDeviations(listNode, noteNode, u) {
+  const rows = deviationRows(u);
+  noteNode.textContent = deviationNote(u);
+  const key = JSON.stringify(rows);
+  if (listNode.dataset.key === key) return;
+  listNode.dataset.key = key;
+  listNode.replaceChildren();
+  for (const r of rows) {
+    const track = el("span", null, { class: "dev-track", "aria-hidden": "true" });
+    if (r.z !== null) {
+      const bar = el("span", null, { class: "dev-bar", "data-sign": r.z < 0 ? "neg" : "pos" });
+      bar.style.setProperty("--w", String(Math.min(1, Math.abs(r.z) / DEV_SCALE)));
+      track.append(bar);
+    }
+    const li = el("li");
+    li.append(el("span", r.feature, { class: "dev-name" }), track, el("span", r.text, { class: "dev-z" }));
+    listNode.append(li);
+  }
+}
+
+// Section 7: demo/scope.json exactly as written (name, status, note). The status shown is the
+// file's own word; an unknown status is shown as invalid, never as anything better.
+export function renderScope(ul, data, failed) {
+  const key = JSON.stringify([data ?? null, Boolean(failed)]);
+  if (ul.dataset.key === key) return;
+  ul.dataset.key = key;
+  ul.replaceChildren();
+  const rows = scopeRows(data);
+  if (failed) { ul.append(el("li", `${NA} (demo/scope.json could not be read)`)); return; }
+  if (!rows) { ul.append(el("li", data === undefined ? "reading demo/scope.json" : `${NA} (no demo/scope.json)`)); return; }
+  for (const r of rows) {
+    const li = el("li", null, { "data-done": String(r.done) });
+    li.append(el("span", r.status, { class: "scope-status" }), el("span", r.name, { class: "scope-name" }));
+    if (r.note) li.append(el("span", r.note, { class: "scope-item-note" }));
+    ul.append(li);
+  }
 }
 
 // The source's limits (from /status), as received text.

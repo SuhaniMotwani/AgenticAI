@@ -1,4 +1,4 @@
-# DEMO.md: local demo (D1 backend, D2 frontend)
+# DEMO.md: local demo (D1 backend, D2 frontend, D3 lower sections and presenter controls)
 
 A small local server streams one JSON object per streaming-engine update to a browser page,
 "the call room" (`demo/web/`). If `demo/web/index.html` is missing, `/` serves a built-in
@@ -8,10 +8,12 @@ placeholder that prints the raw update stream.
   - `src/vaani/demo/adapter.py` (update schema, producers, recorder);
   - `src/vaani/demo/server.py` (HTTP server and command line);
   - the thin wrapper `scripts/run_demo.py`;
-  - the page: `demo/web/` (plain HTML, CSS and ES modules, no build step; section 5).
+  - the page: `demo/web/` (plain HTML, CSS and ES modules, no build step; section 5);
+  - two human-edited files: `demo/scenes.json` (presenter scenes, section 6) and `demo/scope.json` (what is in and out of scope, shown in section 7 of the page exactly as written).
 - Tests:
   - `tests/test_demo_adapter.py` (backend);
-  - `tests/test_demo_web_static.py` (frontend, plus `?source=fixture`). All inputs are synthetic and generated in code.
+  - `tests/test_demo_diagnostics.py` (engine diagnostics, and "engine" scenes);
+  - `tests/test_demo_web_static.py` (frontend, `?source=fixture`, scenes and scope). All inputs are synthetic and generated in code.
 - Python standard library plus packages already in `requirements.txt`. No new package.
 
 ## 1. Running it
@@ -75,9 +77,11 @@ Each clip's sentence id is looked up in the metadata table by audio file name:
 | `GET /` and `GET /<file>` | Static files from `demo/web/` (never anything outside it), or the built-in placeholder for `/` |
 | `GET /events` | `text/event-stream`. First a `meta` event (the status), then every `update` of the session so far and as it arrives (`id:` = position), then `end` (preceded by `error` if the session failed). Keep-alive comments every 15 s. After a restart a `restart` event is sent and the stream follows the new session from its start. |
 | `GET /status` | JSON with `mode`, `banner` (`"SAMPLE DATA"` or null), `sample`, `live`, `started`, `finished`, `error`, `n_updates`, `clips` (clip, sentence_id, checkpoint_id), `restartable`, `notes`, `limits`, `warmup_voiced_s` (the configured warm-up seconds; the fixture's SAMPLE 10; null for replay) |
-| `GET /scenes` | The contents of `demo/scenes.json` if it exists, else `{"scenes": []}` |
+| `GET /scenes` | The presenter scenes of `demo/scenes.json`, checked (section 6): `{"scenes": [{id, title, source, pair, playable, why_not}]}`. **No path is ever sent.** `{"scenes": []}` when the file is absent; HTTP 500 with the first problem when the file is invalid. |
+| `GET /scope` | `demo/scope.json` exactly as written; `{"items": null}` when absent |
 | `POST /restart` | Starts the session again with new engine instances (not for `--live` or a recorded session) |
 | `?source=fixture` (`&pair=1`) | On `/events`, `/status` and `/restart`: use the **SAMPLE DATA** fixture session (one clip, or the pair) instead of the server's own session, whatever `--source` the server runs with. It is created on first use with the same `--fixture-seed`, `--fixture-seconds` and pacing options. On a `--source fixture` server with the same pair setting, it is the server's own session. |
+| `?scene=<id>` | On `/events`, `/status` and `/restart`: the session of that scene, created on first use (section 6). HTTP 404 with the reason when the scene cannot play here. `/status` then carries `"scene": {"id", "title"}`. |
 
 The server binds to 127.0.0.1 only, and there is no option to change that. It makes no outbound network call, and the test run checks this.
 
@@ -137,6 +141,7 @@ Every update is one JSON object with exactly these keys, in this order. Strict J
   - that config is **sample-only values, not `configs/safety.yaml`**.
 - **Audit entries:** they use a fixed sample clock, and their `session_id` is replaced by `sample-<clip>`.
 - **What it shows:** clip `a` escalates (NORMAL → CAUTION → DISTRESS_LATCH → HANDOFF); clip `b` stays calm.
+- **Timing for a presenter (D3):** clip `a` steps through three SAMPLE plateaus (`SAMPLE_PLATEAUS` in `adapter.py`: low until 25 % of the call, a CAUTION-level value until 50 %, then high), and the SAMPLE handoff delay is 8 s. On the default 45 s call, the real FSM holds NORMAL for 11 s, CAUTION for 10 s, DISTRESS_LATCH for 8 s and HANDOFF for 14 s (a test asserts at least 8 s each). These are SAMPLE values; the engine refuses `SAMPLE_SAFETY_CONFIG`.
 
 ## 4. Limits (say these on screen and in the talk)
 - **No ASR, no transcript.** No words are used or shown anywhere in the demo path. A sentence id is a code only.
@@ -158,23 +163,30 @@ Open `http://127.0.0.1:8765/` for the server's own source, or `http://127.0.0.1:
 - `js/patterns.js` (state marks, shared by ribbon and legend);
 - `js/roll.js` (paper roll);
 - `js/plane.js` (arousal-valence plane);
-- `js/panels.js` (ratchet, safety strip action, action card, audit, legend, limits);
+- `js/panels.js` (ratchet, safety strip action, action card, audit, legend, limits, deviation bars, the live line of section 6, the scope list);
 - `js/header.js` (clock, stamp, latency);
-- `js/stream.js` (`/events`, retry).
+- `js/hood.js` (section 4: stages, log, time chart, raw JSON);
+- `js/pair.js` (section 5: the whole-clip state ribbon);
+- `js/stream.js` (`/events`, retry, reopen on another scene).
 
 Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
 
 **Layout: one scrolling page (D2b)**
 
 **The sticky bar** stays at the top while scrolling.
-- It shows a red **SAMPLE DATA** tag for sample data, then `fsm_state` and `action` as received.
-- It then shows "distress (uncalibrated)": the received **smoothed** distress, the value sent to the safety layer. When `distress_alert` is true, the state and action are in vermilion.
-- On the right are links to sections 1-7 and "? keys". While the display is paused, a "PAUSED" notice takes the links' place.
+- It shows a red **SAMPLE DATA** tag for sample data, then the scene title when a scene is playing ("scene 2/2 · …"), then `fsm_state` and `action` as received.
+- It then shows "distress (smoothed, uncalibrated)": the received **smoothed** distress, the value sent to the safety layer. Hovering it shows the update's raw `distress_prob`. The label says "uncalibrated" until a calibration exists (none does yet). When `distress_alert` is true, the state and action are in vermilion.
+- On the right are links to sections 1-7 and "? keys". While the display is paused, a "PAUSED" notice takes the links' and the scene title's place.
+- At 1366 px wide the bar is one line; with a scene title it takes two, and section 1 shrinks to match (it still fits).
 
 **Section 1, "Live call".** This is the first screen, sized to fill the browser window below the bar. With one clip it fits 1366×768 and 1920×1080 with no scrolling. It holds nothing else:
 - **Header.**
   - Wordmark and call clock (latest `t_s`).
-  - Source stamp: a red double-bordered **SAMPLE DATA** for any sample session or update, otherwise **LIVE ENGINE · `checkpoint_id`**, with a sub-line for the mode. The stamp wraps onto a second line rather than being cut off.
+  - Source stamp, one of four, with a sub-line for the mode. It wraps onto further lines rather than being cut off (checked at 1366×768).
+    - **SAMPLE DATA** (red, double border): any sample session or update, including a replay of a recorded sample.
+    - **REPLAY · recorded engine session · `checkpoint_id`** (dashed border): a replay of a recorded engine session. A replay never says LIVE; neither does a source that does not report its mode.
+    - **REAL MODEL · audio file, played in real time · `checkpoint_id`**: the real engine running now on an audio file (`--source engine --audio …`, or an engine scene). It never says LIVE.
+    - **LIVE ENGINE · `checkpoint_id`**: only the real engine on the microphone (`--source engine --live`; the server reports `live: true` only on that path).
   - Connection state.
   - Latency gauge against the 500 ms budget: last `latency_ms` and the rolling p95 of the last 60 measured updates. Sample data says "not measured".
 - **Paper roll.** 60 s visible; the paper moves right to left past a fixed pen. Each lane's title sits in a band **above** the lane, never on the ink. The left scale reads "high" (top) and "low" (bottom); the exact latest values are written after the pen.
@@ -186,7 +198,7 @@ Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
     - A null value is a gap, never a zero.
   - **Agent lane:** a dotted line, titled "agent channel: not analysed (not attempted)".
   - **State ribbon:** `top_state` over time, as patterns with text labels.
-- **Caption** directly under the roll ("NOW"), built only from received fields, e.g. "Borrower voice: stressed (0.71). Distress risk rising (smoothed 0.52). Safety state: CAUTION. Action: SLOW_EMPATHISE."
+- **Caption** directly under the roll ("NOW"), built only from received fields, e.g. "Borrower voice: stressed (0.71). Distress risk rising (smoothed 0.52, uncalibrated). Safety state: CAUTION. Action: SLOW_EMPATHISE."
 - **The key**, collapsible and closed by default. Its one-line summary says what the marks mean. Open, it shows the trace key and the state legend (uncovered states grouped as hatched chips under "no training data").
 - **One safety strip:**
   - NORMAL, CAUTION, DISTRESS_LATCH and HANDOFF as a horizontal staircase, with "now" on the received `fsm_state`. From DISTRESS_LATCH up, the latch badge is closed and the page says "one-way: cannot step back down".
@@ -200,13 +212,32 @@ Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
 3. **Audit trail** (`#audit-trail`).
    - The action card, as received: `action`, `fsm_state` (from `fsm_previous_state`), `distress_alert`, `confidence`, `safe_branch` with its reasons, and `fsm_reason_codes` verbatim.
    - The last 6 audit entries, newest first. Long reason lists wrap.
-4. **Under the hood** (`#under-the-hood`): a placeholder; D3 fills it.
-5. **Same sentence, different voice** (`#same-sentence`): a placeholder; D3 fills it.
-6. **How distress becomes a human handoff** (`#handoff`): a placeholder; D3 fills it.
+4. **Under the hood** (`#under-the-hood`, key M): the machine room, for the clip shown in the safety strip. Built **only** from received fields; anything not reported is "n/a", and no stage or number is ever made up.
+   - The caller baseline note from `baseline_warmup_done` ("caller baseline learned" / "still learning this caller's normal voice" / n/a).
+   - **Stages of the latest update:** the engine's own stage names (`engine.DIAG_STAGES`, kept equal by a test), each with its `stage_timings_ms` value or n/a; a reported stage that is not in that list is shown too. The **explain stages** button adds one plain-language sentence under each stage name.
+   - **Update log**, monospace, newest at the bottom, one line per update, e.g. `[12.0s] voiced yes | window 3.0 s | window_assembly 0.4 ms | … | safety 0.3 ms | caller baseline learned | state NORMAL | total 212 ms`. When an update has no `stage_timings_ms` at all (sample data, `--no-diagnostics`), the line says `stages n/a (not reported by this source)`. "voiced" is the received `voiced` flag (the update has no voiced fraction), and "total" is `latency_ms`.
+   - **Raw update:** hovering (or focusing) a log line, or a column of the time chart, shows that update's JSON exactly as received.
+   - **Time per update:** one column per update (`latency_ms`), the 500 ms budget as a dashed rule, a dashed n/a tick where no time was reported.
+   - **What stands out:** `top_deviations` as horizontal bars (feature name, a bar left or right of the centre for the sign, the signed z; a bar fills its half at |z| = 3, the printed z is always the real value). When the list is empty: "still learning this caller's normal voice" before warm-up, "no feature stands out" after it. When it is null: "n/a: no deviations reported for this update".
+5. **Same sentence, different voice** (`#same-sentence`): the matched-text pair, two columns, clip a and clip b.
+   - Each column: the sentence id **code** (never words), the state ribbon over the whole clip, the arousal-valence plane with its 20 s trail, and the clip's `top_deviations` as bars, captioned "what changed in the voice, not the words".
+   - Above them: "both clips: sentence id …" when the two codes match; a double-bordered warning **"these clips do not share a sentence"** when they differ; "cannot confirm a shared sentence" when either is missing. With one clip it says this view needs a pair (N goes to a pair scene).
+   - Works the same with fixture, engine and replay sources (it uses only the received fields).
+6. **How distress becomes a human handoff** (`#handoff`, key E): the ethics panel.
+   - Static text; in `index.html` every line is followed by `<!-- [HUMAN: verify before demo] -->`.
+   - The model-check counts (993,600 single-step cases, 30,000 length-4 sequences) are the ones `tests/test_model_check.py` prints; a test recomputes them from that file's own enumeration and fails if the page disagrees. Fuzzing and mutation checks are in `tests/test_fuzz.py`.
+   - Beside the text, "Right now, as received": the current `fsm_state` and `fsm_reason_codes` verbatim.
 7. **Scope and limits** (`#scope`).
    - The scope statement.
+   - **What is in and out:** `demo/scope.json` (human-edited) as written: each item's status (`done`, `partial`, `not attempted`, `not used`), name and note. An unknown status is shown as "n/a (invalid status in scope.json)", never as anything better, and a test checks the page cannot show "done" for an item the file marks otherwise.
    - The `/status` `limits` list as received.
    - The state legend with the three "no training data" states.
+
+**Presenter scenes (`demo/scenes.json`, human-edited)**
+- `{"format": "vaani-demo-scenes-v1", "audio_root": "", "scenes": [...]}`. Each scene: `id` (lower-case code), `title`, `source` (`fixture`, `engine` or `replay`), `pair` (true/false), and for `engine` the `audio` files (one, or two for a pair) or for `replay` one `session` file.
+- Files are named **relative to `audio_root`**. `audio_root` stays **empty in the committed file**; a presenter sets it locally to a folder on their machine and does not commit that change. Absolute paths, `..`, `~` and backslashes are refused in scene files; no path is ever sent to the page.
+- The committed file has two fixture scenes: "sample call, NORMAL to HANDOFF" and "sample pair, same sentence".
+- A `fixture` scene plays anywhere. A `replay` scene needs `audio_root` and its session file. An `engine` scene needs `audio_root`, its files, and a server started with `--source engine` and a checkpoint (not `--live`): it runs new engines, on `configs/safety.yaml`, with the checkpoint that server already loaded. `/scenes` says why a scene cannot play, and N / P skip it with that reason.
 
 **Pair mode** (`&pair=1`, or `--audio-b`):
 - Section 1 shows both borrower lanes, each with its own state ribbon, and one shared agent lane.
@@ -215,12 +246,14 @@ Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
 - The first screen is taller in pair mode, so the page scrolls to reach the strip at 1366×768.
 
 **Keys**
+- **N / P:** next / previous playable scene (wraps around). The page reconnects to `?scene=<id>` and the address bar follows; a paused display resumes.
 - **Space:** pause / resume the display. The stream keeps arriving; the page catches up on resume.
 - **R:** restart the session (when the source allows it).
 - **F:** full screen.
-- **1-7:** jump to a section.
+- **1-7:** jump to a section. **E:** section 6 (ethics). **M:** section 4 (machine room).
 - **?:** help (Esc closes it).
 - Scrolling is smooth only when `prefers-reduced-motion` is not set.
+- No toggle hides the safety strip (a test checks the CSS and the scripts).
 
 **Rules the page keeps**
 - It never computes `fsm_state` or `action`; it displays them.
@@ -259,3 +292,12 @@ Run `python scripts/run_demo.py --source fixture`, open the page in Chrome or Ed
 - [ ] With the OS "reduce motion" setting on, the paper jumps once per update instead of gliding, and the section jumps are instant.
 - [ ] Repeat at 1366×768 (the browser's device toolbar). Section 1 fits with no scrolling (one clip); no text is cut off in any section; the pair scrolls to reach the strip.
 - [ ] Projector check: readable from the back of the room; the meaning does not depend on colour (labels and patterns).
+- [ ] D3: with `/?source=fixture` the ratchet holds each station long enough to point at it (about 11 s NORMAL, 10 s CAUTION, 8 s DISTRESS_LATCH, then HANDOFF).
+- [ ] D3: hover the sticky bar's distress value: it shows the raw `distress_prob`. The caption says "uncalibrated".
+- [ ] D3: N goes to "scene 1/2 · sample call, NORMAL to HANDOFF", N again to the pair, P back; the scene title shows in the bar.
+- [ ] D3: M jumps to section 4. With the fixture every stage reads n/a and each log line says "stages n/a (not reported by this source)". "explain stages" adds a sentence under each stage name. Hovering a log line shows that update's JSON, the same as in the Network tab.
+- [ ] D3: section 5 with the pair: both columns show sentence id `sample:s01`, "both clips: …", a ribbon, a plane and the deviation bars.
+- [ ] D3: E jumps to section 6; the live line shows the same state and reason codes as the safety strip. Check every line marked `[HUMAN: verify before demo]` in `index.html` before the demo.
+- [ ] D3: section 7 lists exactly the items and statuses of `demo/scope.json`.
+- [ ] D3: replay a recorded **engine** session (`--source replay --session …`): the stamp reads "REPLAY · recorded engine session · …", never LIVE.
+- [ ] D3b: the engine on an audio file (`--source engine --audio …`) shows "REAL MODEL · audio file, played in real time · …", never LIVE. Only `--live` (the microphone) shows "LIVE ENGINE · …".

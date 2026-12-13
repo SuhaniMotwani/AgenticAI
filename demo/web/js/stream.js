@@ -13,6 +13,8 @@ function parse(e, onBad) {
   }
 }
 
+// eventsUrl: a URL, or a function returning the URL to use now (a presenter scene change
+// reopens the stream on another URL).
 // h: {meta, restart, update, end, serverError, conn(state, text), bad(text)}
 export function connect(eventsUrl, h) {
   let es = null;
@@ -22,7 +24,7 @@ export function connect(eventsUrl, h) {
   function open() {
     timer = null;
     h.conn("connecting", "connecting");
-    es = new EventSource(eventsUrl);
+    es = new EventSource(typeof eventsUrl === "function" ? eventsUrl() : eventsUrl);
     es.addEventListener("open", () => h.conn("live", "connected"));
     es.addEventListener("meta", (e) => { const d = parse(e, h.bad); if (d) h.meta(d); });
     es.addEventListener("restart", (e) => { const d = parse(e, h.bad); if (d) h.restart(d); });

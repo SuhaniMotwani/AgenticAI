@@ -249,6 +249,57 @@ def test_run_script_engine_path_uses_configs_safety_yaml_never_the_sample(monkey
     assert [[u[k] for k in keep] for u in ups] == [[u[k] for k in keep] for u in ups2]
 
 
+def test_engine_scene_reuses_the_loaded_checkpoint_on_its_own_files_and_configs_safety_yaml(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """D3: an "engine" scene of demo/scenes.json runs NEW engines (configs/safety.yaml, never the
+    sample config) on its audio files with the checkpoint the server already loaded."""
+    import http.client
+    import threading
+
+    run = EngineRun(monkeypatch, tmp_path)
+    sess, _ = S.build_session(run.args(), tmp_path)
+    assert sess.engine_factory is not None and len(run.loaded) == 1
+    aud = tmp_path / "local_audio"
+    aud.mkdir()
+    for f in ("a.wav", "b.wav"):
+        (aud / f).write_bytes(b"")  # EMPTY stand-ins: read_borrower_audio is replaced (synthetic audio)
+    scenes = tmp_path / "scenes.json"
+    scenes.write_text(json.dumps({"format": "vaani-demo-scenes-v1", "audio_root": str(aud), "scenes": [
+        {"id": "eng-pair", "title": "pair", "source": "engine", "pair": True, "audio": ["a.wav", "b.wav"]}]}),
+        encoding="utf-8")
+    srv = S.make_server(0, sess, tmp_path / "web", scenes)
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    try:
+        def get(path: str) -> tuple[int, bytes]:
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=60)
+            c.request("GET", path)
+            r = c.getresponse()
+            body = r.read()
+            c.close()
+            return r.status, body
+
+        listed = json.loads(get("/scenes")[1])["scenes"]
+        sent = " ".join(str(v) for s in listed for v in s.values())  # parsed values (JSON escapes backslashes)
+        assert listed[0]["playable"] and str(aud) not in sent and aud.name not in sent
+        st = json.loads(get("/status?scene=eng-pair")[1])
+        assert st["mode"] == "engine" and not st["sample"] and [c["clip"] for c in st["clips"]] == ["a", "b"]
+        code, body = get("/events?scene=eng-pair")
+        lines = body.decode("utf-8").splitlines()
+        ups = [json.loads(lines[i + 1][6:]) for i, line in enumerate(lines) if line == "event: update"]
+        assert code == 200 and len(ups) == 32 and {u["clip"] for u in ups} == {"a", "b"}
+        assert all(u["source"] == "engine" and u["checkpoint_id"] == "test_run/seed_0 best epoch 1 sha256:000000000000"
+                   for u in ups)
+    finally:
+        for s in srv.all_sessions():
+            s.stop()
+        srv.shutdown()
+        srv.server_close()
+    assert len(run.loaded) == 1, "the checkpoint is loaded once, by the server's own session"
+    assert len(run.safety_seen) == 3  # preflight + two scene engines (the server's own session never started)
+    for s in run.safety_seen:
+        assert s == run.cfgs["safety"] and not A.is_sample_safety_config(s)
+
+
 def test_run_script_engine_path_refuses_a_sample_safety_config_before_loading_a_model(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     run = EngineRun(monkeypatch, tmp_path, safety=copy.deepcopy(A.SAMPLE_SAFETY_CONFIG))

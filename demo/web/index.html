@@ -14,9 +14,10 @@
 <div id="topbar" class="topbar">
   <p id="statusline" class="statusline" aria-live="polite" data-signal="false">
     <span id="sb-sample" class="sb-sample" hidden>SAMPLE DATA</span>
+    <span id="sb-scene" class="sb-scene" hidden></span>
     <span class="sb-item"><span class="sb-k">safety</span><b id="sb-state">n/a</b></span>
     <span class="sb-item"><span class="sb-k">action</span><b id="sb-action">n/a</b></span>
-    <span class="sb-item" title="smoothed distress probability sent to the safety layer; not calibrated"><span class="sb-k">distress (uncalibrated)</span><b id="sb-distress">n/a</b></span>
+    <span id="sb-distress-item" class="sb-item" title="smoothed distress probability sent to the safety layer; not calibrated"><span class="sb-k">distress (smoothed, uncalibrated)</span><b id="sb-distress">n/a</b></span>
     <span id="sb-paused" class="sb-paused" hidden>PAUSED: display frozen, the call continues (Space)</span>
   </p>
   <nav class="sections-nav" aria-label="sections">
@@ -166,20 +167,85 @@
   </div>
 </section>
 
-<!-- ============================================================ 4-6. placeholders (D3) -->
-<section id="under-the-hood" class="sec placeholder" data-section="4" aria-labelledby="hood-title">
-  <h2 id="hood-title"><span class="num">4</span>Under the hood</h2>
-  <p class="todo">Reserved for the machine room (task D3): the engine's per-stage timings and top feature deviations, shown only when the source reports them. Nothing is shown here yet.</p>
+<!-- ============================================================ 4. the machine room -->
+<section id="under-the-hood" class="sec" data-section="4" aria-labelledby="hood-title">
+  <h2 id="hood-title"><span class="num">4</span>Under the hood<span id="hood-clip" class="sec-clip"></span></h2>
+  <p class="sec-note">Each update as the engine reports it: its stages and their times, the caller's baseline, the safety state. A stage or a value the source did not report reads "n/a".</p>
+  <div class="hood-head">
+    <p id="hood-baseline" class="note" data-state=""></p>
+    <button id="explain-btn" type="button" aria-pressed="false" aria-controls="stages">explain stages</button>
+  </div>
+  <h3>Stages of the latest update</h3>
+  <ol id="stages" class="stages" aria-label="pipeline stages of the latest update, in order"></ol>
+  <div class="hood-grid">
+    <div class="hood-log">
+      <h3>Update log <span class="label">one line per update, newest at the bottom; hover or focus a line for its raw JSON</span></h3>
+      <ol id="mlog" class="mlog" aria-label="update log"><li>no update yet</li></ol>
+    </div>
+    <div class="hood-raw">
+      <h3>Raw update, as received</h3>
+      <pre id="raw-json" class="raw">hover a log line or a chart column to see that update's raw JSON</pre>
+    </div>
+  </div>
+  <div class="hood-grid">
+    <div>
+      <h3>Time per update <span class="label">latency_ms; hover a column for its raw JSON</span></h3>
+      <div class="tchart-wrap"><canvas id="tchart" role="img" aria-label="Time per update, one column per update, with the 500 ms budget line"></canvas></div>
+    </div>
+    <div>
+      <h3>What stands out against this caller's normal voice</h3>
+      <p id="hood-dev-note" class="dev-note"></p>
+      <ul id="hood-devs" class="devbars" aria-label="top feature deviations, signed z"></ul>
+    </div>
+  </div>
 </section>
 
-<section id="same-sentence" class="sec placeholder" data-section="5" aria-labelledby="pair-title">
+<!-- ============================================================ 5. matched-text pair -->
+<section id="same-sentence" class="sec" data-section="5" aria-labelledby="pair-title">
   <h2 id="pair-title"><span class="num">5</span>Same sentence, different voice</h2>
-  <p class="todo">Reserved for the matched-text pair (task D3). Until then, a pair session (two clips) already shows both borrower lanes in section 1 and both voice maps in section 2.</p>
+  <p class="sec-note">Two recordings of the same sentence. Only the sentence id code is shown, never the words.</p>
+  <p id="pair-check" class="pair-check" data-ok="false">waiting for two clips</p>
+  <div class="pair-cols">
+    <div class="pair-col" id="pair-col-a">
+      <h3>clip a <span class="label">sentence id</span> <span id="pair-sid-a" class="sid">n/a</span></h3>
+      <div class="pribbon-wrap"><canvas id="pair-ribbon-a" role="img" aria-label="Clip a: top state over the whole clip"></canvas></div>
+      <div class="pplane-wrap"><canvas id="pair-plane-a" role="img" aria-label="Clip a: arousal against valence, 20 second trail"></canvas></div>
+      <p class="pair-cap">what changed in the voice, not the words</p>
+      <p id="pair-dev-note-a" class="dev-note"></p>
+      <ul id="pair-devs-a" class="devbars" aria-label="clip a: top feature deviations, signed z"></ul>
+    </div>
+    <div class="pair-col" id="pair-col-b">
+      <h3>clip b <span class="label">sentence id</span> <span id="pair-sid-b" class="sid">n/a</span></h3>
+      <div class="pribbon-wrap"><canvas id="pair-ribbon-b" role="img" aria-label="Clip b: top state over the whole clip"></canvas></div>
+      <div class="pplane-wrap"><canvas id="pair-plane-b" role="img" aria-label="Clip b: arousal against valence, 20 second trail"></canvas></div>
+      <p class="pair-cap">what changed in the voice, not the words</p>
+      <p id="pair-dev-note-b" class="dev-note"></p>
+      <ul id="pair-devs-b" class="devbars" aria-label="clip b: top feature deviations, signed z"></ul>
+    </div>
+  </div>
 </section>
 
-<section id="handoff" class="sec placeholder" data-section="6" aria-labelledby="handoff-title">
+<!-- ============================================================ 6. the ethics panel -->
+<section id="handoff" class="sec" data-section="6" aria-labelledby="handoff-title">
   <h2 id="handoff-title"><span class="num">6</span>How distress becomes a human handoff</h2>
-  <p class="todo">Reserved for the ethics panel (task D3). The safety strip in section 1 already shows the stations and the one-way latch exactly as the safety layer reports them.</p>
+  <div class="ethics-grid">
+    <ol class="ethics">
+      <li>The distress latch is enforced by the safety state machine in code, not by the model's opinion.</li><!-- [HUMAN: verify before demo] -->
+      <li>The state only moves up: NORMAL, CAUTION, DISTRESS_LATCH, HANDOFF. Once latched it cannot step back down; the only step down anywhere is CAUTION back to NORMAL, and only if the configuration turns that on.</li><!-- [HUMAN: verify before demo] -->
+      <li>Configuration can only narrow the allowed actions, never add one. With a missing threshold the machine refuses to start.</li><!-- [HUMAN: verify before demo] -->
+      <li>The machine was checked exhaustively over discretised inputs: 993,600 single-step cases and 30,000 length-4 sequences (the counts tests/test_model_check.py prints), plus fuzzing and mutation checks (tests/test_fuzz.py).</li><!-- [HUMAN: verify before demo] -->
+      <li>Every decision writes an audit entry with its reason codes.</li><!-- [HUMAN: verify before demo] -->
+      <li>The page never shows words or a transcript: it works from the voice only.</li><!-- [HUMAN: verify before demo] -->
+      <li>Consented and public data only.</li><!-- [HUMAN: verify before demo] -->
+    </ol>
+    <div class="ethics-live" aria-live="polite">
+      <h3>Right now, as received<span id="ethics-clip" class="strip-clip"></span></h3>
+      <span class="label">safety state</span>
+      <div id="e-state" class="figure" data-signal="false">n/a</div>
+      <span class="label">reason codes, verbatim</span>
+      <ul id="e-reasons" class="reasons"><li>n/a</li></ul>
+    </div>
+  </div>
 </section>
 
 <!-- ============================================================ 7. scope and limits -->
@@ -189,10 +255,12 @@
     <div>
       <h3>Scope</h3>
       <p class="scope-chip">Problem 1 only: how the borrower sounds, never what is said. Voice only: no transcript, no words used or shown.</p>
-      <h3>Limits, as reported by the source</h3>
-      <ul id="limits" class="limits"><li>waiting for the source</li></ul>
+      <h3>What is in and out <span class="label">demo/scope.json, as written</span></h3>
+      <ul id="scope-items" class="scope-items"><li>reading demo/scope.json</li></ul>
     </div>
     <div>
+      <h3>Limits, as reported by the source</h3>
+      <ul id="limits" class="limits"><li>waiting for the source</li></ul>
       <h3>States on the ribbon</h3>
       <div id="legend-scope" class="legend legend-wide" aria-label="states and their marks"></div>
       <p class="scope-note">States under "no training data" still get a probability from the model head, but it is not learned from examples of them.</p>
@@ -204,10 +272,13 @@
 <div id="help" class="help" role="dialog" aria-modal="false" aria-labelledby="help-title" hidden>
   <h3 id="help-title">Keys</h3>
   <dl>
+    <dt>N / P</dt><dd>next / previous scene (demo/scenes.json)</dd>
     <dt>Space</dt><dd>pause / resume the display (the call and the stream continue)</dd>
     <dt>R</dt><dd>restart the session (when the source allows it)</dd>
     <dt>F</dt><dd>full screen on / off</dd>
     <dt>1 to 7</dt><dd>jump to that section</dd>
+    <dt>E</dt><dd>jump to the ethics panel (section 6)</dd>
+    <dt>M</dt><dd>jump to the machine room (section 4)</dd>
     <dt>?</dt><dd>this help (Esc closes it)</dd>
   </dl>
   <button id="help-close" type="button">close</button>

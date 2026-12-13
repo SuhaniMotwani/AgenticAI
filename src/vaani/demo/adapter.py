@@ -526,7 +526,7 @@ def file_source(borrower: np.ndarray, agent: np.ndarray | None, sample_rate: int
 SAMPLE_SAFETY_CONFIG: dict[str, Any] = {
     "allowed_actions": {"NORMAL": None, "CAUTION": None, "DISTRESS_LATCH": None, "HANDOFF": None},
     "thresholds": {"caution_enter": 0.45, "distress_latch": 0.7, "min_confidence": 0.2},
-    "handoff": {"delay_s": 6},
+    "handoff": {"delay_s": 8},  # SAMPLE: long enough to point at DISTRESS_LATCH before HANDOFF
     "caution_relax": {"enabled": False},
     "action_policy": {"restructure_states": None, "restructure_min_prob": None},
     "smoothing": {"method": "ema", "ema_alpha": 0.4},
@@ -540,12 +540,24 @@ _SAMPLE_EPOCH = datetime(2026, 1, 1, tzinfo=timezone.utc)  # fixed audit clock (
 _SAMPLE_FEATURES = tuple(SAMPLE_SAFETY_CONFIG["reason_codes"]["features"])
 
 
+# SAMPLE scenario for clip "a": plateaus of the ramp value r, so the real FSM (on the sample
+# config) holds each station for several seconds and a presenter can point at each one:
+# NORMAL until 25 % of the call, then a level that sits between caution_enter and
+# distress_latch (CAUTION), then a high level from 50 % (DISTRESS_LATCH, then HANDOFF after the
+# sample handoff delay). Fractions of the call, so a longer --fixture-seconds keeps the shape.
+SAMPLE_PLATEAUS: tuple[tuple[float, float], ...] = ((0.0, 0.1), (0.25, 0.55), (0.5, 0.9))  # (from fraction, r)
+
+
 def _sample_scenario(clip: str, t: float, duration_s: float) -> float:
-    """SAMPLE distress ramp in [0, 1]: clip "a" escalates, clip "b" stays low."""
+    """SAMPLE ramp value in [0, 1]: clip "a" steps up through :data:`SAMPLE_PLATEAUS`; clip "b"
+    stays low."""
     if clip != "a":
         return 0.1
-    x = (t - 0.3 * duration_s) / (0.45 * duration_s)
-    return float(min(max(x, 0.0), 1.0))
+    r = SAMPLE_PLATEAUS[0][1]
+    for start, level in SAMPLE_PLATEAUS:
+        if t >= start * duration_s:
+            r = level
+    return float(r)
 
 
 def _sample_scores(names: Sequence[str], covered: Sequence[str], r: float, rng: np.random.Generator) -> Scores:
