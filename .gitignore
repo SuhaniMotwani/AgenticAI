@@ -15,6 +15,7 @@ data/**
 # Self-recorded data and anything derived from it never leaves the team
 data/splits/*self_recorded*
 data/self_recorded/**
+data/splits/*selfrec*
 # Audio and video anywhere in the repo
 *.wav
 *.mp3
