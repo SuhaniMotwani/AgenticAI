@@ -95,8 +95,11 @@ def test_smoothing_config_validation(kw: dict[str, Any]) -> None:
 
 
 def test_smoothing_config_from_real_safety_yaml_refuses_null() -> None:
+    """Null-refusal tested on an IN-MEMORY copy of the real safety.yaml (the file is not touched)."""
+    cfg = copy.deepcopy(_yaml("safety.yaml"))
+    cfg["smoothing"]["method"] = None
     with pytest.raises(AggregationConfigError, match="smoothing.method"):
-        SmoothingConfig.from_safety_yaml(_yaml("safety.yaml"))
+        SmoothingConfig.from_safety_yaml(cfg)
 
 
 # ============================================================================ turns
@@ -304,9 +307,13 @@ def test_audio_quality_low_level_uses_voiced_samples_only() -> None:
     assert audio_quality_problems(x, np.zeros(20, bool), 10, AQ, 0.99) == ("low_level",)
 
 
-def test_audio_quality_config_from_real_safety_yaml_refuses_null() -> None:
-    with pytest.raises(StreamingConfigError, match="audio_quality"):
-        AudioQualityConfig.from_safety_yaml(_yaml("safety.yaml"))
+@pytest.mark.parametrize("key", ["clipping_ratio_max", "dropout_max_s", "min_rms"])
+def test_audio_quality_config_from_real_safety_yaml_refuses_null(key: str) -> None:
+    """Null-refusal tested on an IN-MEMORY copy of the real safety.yaml (the file is not touched)."""
+    cfg = copy.deepcopy(_yaml("safety.yaml"))
+    cfg["audio_quality"][key] = None
+    with pytest.raises(StreamingConfigError, match=f"audio_quality.{key}"):
+        AudioQualityConfig.from_safety_yaml(cfg)
 
 
 # ============================================================================ streaming config

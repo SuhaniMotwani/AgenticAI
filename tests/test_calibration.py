@@ -244,9 +244,12 @@ def test_output_path_guard_accepts_outputs(tmp_path: Path) -> None:
 
 
 # ============================================================================ end to end (script)
-def _tmp_root(tmp_path: Path, rows: list[dict]) -> Path:
+def _tmp_root(tmp_path: Path, rows: list[dict], smoothing: dict | None = None) -> Path:
+    """A temp repo root. Its safety.yaml is the real one (read only) with the smoothing block set
+    by the TEST, so the test never depends on what the human has put in the live file."""
     (tmp_path / "configs").mkdir()
     safety = yaml.safe_load((REPO / "configs" / "safety.yaml").read_text(encoding="utf-8"))  # read only
+    safety["smoothing"] = smoothing or {"method": None, "window_s": None, "ema_alpha": None}
     (tmp_path / "configs" / "safety.yaml").write_text(yaml.safe_dump(safety), encoding="utf-8")
     (tmp_path / "configs" / "model.yaml").write_text(yaml.safe_dump({"window": {"length_s": 3, "hop_s": 1}}), encoding="utf-8")
     frame(rows).to_csv(tmp_path / "pred.csv", index=False)
@@ -266,7 +269,7 @@ def test_script_end_to_end_numbers_come_from_the_file(tmp_path: Path, capsys: py
     rep = (root / "outputs" / "p.txt").read_text(encoding="utf-8")
     assert out.startswith(C.HEADER_LINE + "\n") and rep.splitlines()[0] == C.HEADER_LINE
     assert f"({len(rows)} rows)" in rep and "columns: clip_id, speaker_id, window" in rep
-    assert "smoothing.method is NULL" in rep  # the real safety.yaml still has it null
+    assert "smoothing.method is NULL" in rep  # this temp root's safety.yaml has it null
     lo = C.validate(frame(rows))
     clips = C.clip_scores(lo.rows, SmoothingConfig("none"), 1.0)
     for a in (0.01, 0.05, 0.1):  # every threshold printed is the one recomputed here
@@ -283,6 +286,25 @@ def test_script_end_to_end_numbers_come_from_the_file(tmp_path: Path, capsys: py
     # the same file and seed twice: identical output
     script.main(["--predictions", str(root / "pred.csv"), "--out", "outputs/r.txt"], root=root)
     assert (root / "outputs" / "r.txt").read_text(encoding="utf-8") == rep
+
+
+def test_script_applies_the_smoothing_configured_in_safety_yaml(tmp_path: Path) -> None:
+    script = load_script()
+    rng = np.random.default_rng(11)
+    rows: list[dict] = []
+    for k in range(6):
+        for j in range(4):
+            rows += clip_rows(f"c{k}_{j}", f"s{k}", j % 2, rng.uniform(0.05, 0.95, 5).tolist())
+    root = _tmp_root(tmp_path, rows, {"method": "ema", "window_s": None, "ema_alpha": 0.3})
+    assert script.main(["--predictions", str(root / "pred.csv"), "--out", "outputs/p.txt"], root=root) == 0
+    rep = (root / "outputs" / "p.txt").read_text(encoding="utf-8")
+    assert "smoothing: method ema (configs/safety.yaml)" in rep
+    clips = C.clip_scores(C.validate(frame(rows)).rows, SmoothingConfig("ema", ema_alpha=0.3), 1.0)
+    raw = C.clip_scores(C.validate(frame(rows)).rows, SmoothingConfig("none"), 1.0)
+    assert not np.allclose(clips.score, raw.score)  # smoothing really changes the clip scores here
+    for a in (0.01, 0.05, 0.1):
+        t = C.operating_point(clips.score, clips.label, a).threshold
+        assert re.search(rf"^\s*{a * 100:g}% \|\s*{t:.4f} \|", rep, re.M), (a, t)
 
 
 def test_script_refuses_configs_and_safety_and_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:

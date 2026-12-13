@@ -3,7 +3,8 @@
 ``run_source`` is the shared code path: ``file_runner`` wraps a decoded file in an
 :class:`ArraySource`; ``mic_runner`` wraps a sounddevice input stream. Both then call
 ``run_source``, which only calls ``engine.push`` / ``engine.note_input_overflow`` /
-``engine.finish``. Nothing here writes to disk.
+``engine.flush`` (end of stream: final partial window) / ``engine.finish``. Nothing here writes
+to disk.
 """
 
 from __future__ import annotations
@@ -73,7 +74,9 @@ def run_source(
 ) -> RunResult:
     """Feed ``source`` to ``engine`` until the source ends, ``max_chunks`` or ``should_stop()``.
 
-    Ends the call with ``engine.finish()`` and returns all updates and finished turns.
+    At the end of the stream (any of the three) scores the final partial window
+    (``engine.flush()``, same stages, smoothing and FSM as every window), then ends the call with
+    ``engine.finish()``; returns all updates and finished turns.
     """
     updates: list[EngineUpdate] = []
     turns: list[TurnSummary] = []
@@ -91,6 +94,13 @@ def run_source(
                 turns.append(upd.closed_turn)
             if on_update is not None:
                 on_update(upd)
+    tail = engine.flush()
+    if tail is not None:
+        updates.append(tail)
+        if tail.closed_turn is not None:
+            turns.append(tail.closed_turn)
+        if on_update is not None:
+            on_update(tail)
     last = engine.finish()
     if last is not None:
         turns.append(last)

@@ -70,6 +70,11 @@ class ScoringModel(Protocol):
             z: Baselined Branch B deviations (F,), already clipped; 0 where missing.
             missing: (F,) True where the feature value was NaN/inf (Branch B missing flags).
             voiced: VAD voiced flag of the window (Branch B voiced flag).
+
+        Optional capability (final partial window, engine ``flush``): a model that sets
+        ``supports_partial_windows = True`` must also accept ``score(..., mask=mask)`` with
+        ``audio`` zero-padded to one window and ``mask`` True on the real samples, and may set
+        ``min_samples`` (fewest real samples it can score). Models without it get no flush.
         """
         ...
 

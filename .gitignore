@@ -114,6 +114,7 @@ demo/calls/**
 demo/*.mp4
 demo/*.mov
 demo_video*
+demo/*.local.json
 
 # ---------- 8. Python ----------
 __pycache__/

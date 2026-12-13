@@ -31,7 +31,14 @@ from vaani.streaming.scoring import Scores
 
 
 class TorchFusionAdapter:
-    """Score one window with ``WavLMBranch`` (Branch A) and ``FusionModel`` (fusion + heads)."""
+    """Score one window with ``WavLMBranch`` (Branch A) and ``FusionModel`` (fusion + heads).
+
+    Final partial windows (engine ``flush``): the window arrives zero-padded with a real-sample
+    ``mask``, which goes to WavLM as its attention mask, exactly as training does
+    (``wavlm(waveform, mask)``), so the padding is excluded the same way.
+    """
+
+    supports_partial_windows = True
 
     def __init__(
         self,
@@ -60,6 +67,11 @@ class TorchFusionAdapter:
         thread ({} if none). Measurement only."""
         return dict(getattr(self._timing, "last", {}))
 
+    @property
+    def min_samples(self) -> int:
+        """Fewest real samples a window needs (WavLM gives at least one frame); training drops shorter."""
+        return int(self.wavlm.min_samples())
+
     def score(
         self,
         audio: NDArray[np.float32],
@@ -67,15 +79,30 @@ class TorchFusionAdapter:
         z: NDArray[np.float64],
         missing: NDArray[np.bool_],
         voiced: bool,
+        *,
+        mask: NDArray[np.bool_] | None = None,
     ) -> Scores:
-        """One window -> Scores. Raises on bad input or non-finite output (engine -> safe branch)."""
+        """One window -> Scores. Raises on bad input or non-finite output (engine -> safe branch).
+
+        ``mask`` (final partial window only): bool, same shape as ``audio``, True on real samples
+        followed by False on the zero padding; passed to WavLM as the attention mask.
+        """
         self._timing.last = {}
         x = np.asarray(audio, dtype=np.float32)
         if x.ndim != 1 or not np.all(np.isfinite(x)):
             raise ValueError("audio must be a finite 1-D window")
+        att = None
+        if mask is not None:
+            m = np.asarray(mask)
+            if m.shape != x.shape or m.dtype != np.bool_ or not m.any():
+                raise ValueError("mask must be a non-empty bool array shaped like the window")
+            n = int(m.sum())
+            if not m[:n].all():
+                raise ValueError("mask must be real samples first, then padding")
+            att = torch.from_numpy(m.copy()).unsqueeze(0)
         with torch.inference_mode():
             t0 = time.perf_counter()
-            emb = self.wavlm(torch.from_numpy(x.copy()).unsqueeze(0))
+            emb = self.wavlm(torch.from_numpy(x.copy()).unsqueeze(0), att)
             t1 = time.perf_counter()
             out = self.fusion(
                 emb,

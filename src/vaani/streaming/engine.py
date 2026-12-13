@@ -12,8 +12,18 @@ W, W + H, W + 2H, ... ; the update at sample count ``e`` scores samples [e - W, 
 time ``t_s = e / sample_rate``. ``push`` splits incoming chunks at exactly these sample
 counts, so the outputs do not depend on chunk size. BEFORE THE FIRST FULL WINDOW (the first
 3 s) NO UPDATE IS EMITTED and the FSM is not stepped (except by
-:meth:`StreamingEngine.set_vulnerability_flag`). Trailing samples after the last full hop
-are never scored.
+:meth:`StreamingEngine.set_vulnerability_flag`).
+
+End of stream (:meth:`StreamingEngine.flush`, called by ``sources.run_source`` when the clip or
+file ends or the microphone stops): if samples remain after the last full window, or the whole
+stream was shorter than one window, ONE final partial window is scored with the training rule
+(streaming/windows.py): it starts one hop after the last full window's start (or at 0), the VAD,
+audio-quality check and eGeMAPS see only its REAL samples, and the model gets it zero-padded to
+W samples with a real-sample mask. It goes through the same baselining, score checks, smoothing,
+turns and safety FSM as every other window, has ``t_s`` = end of the stream, and is marked
+``EngineUpdate.final_partial_window = True``. It is not scored (no update at all) if it has fewer
+real samples than the model's ``min_samples`` (training drops such a window) or if the model does
+not declare ``supports_partial_windows = True`` (then trailing samples stay unscored, as before).
 
 Channels
 --------
@@ -107,6 +117,7 @@ from vaani.streaming.aggregation import (
     turn_step,
 )
 from vaani.streaming.scoring import CONFIDENCE_METHODS, ScoringModel, Scores, check_scores, confidence_of
+from vaani.streaming.windows import final_partial_window, pad_window
 
 FeatureFn = Callable[[NDArray[np.float32], int], Mapping[str, float]]
 
@@ -344,6 +355,8 @@ class EngineUpdate:
         latency_s: Processing time of this update (measurement only; not compared).
         diagnostics: :class:`Diagnostics` when the engine was built with ``diagnostics=True``,
             else None (measurement only; not compared, not in repr).
+        final_partial_window: True only for the end-of-stream window (:meth:`StreamingEngine.flush`):
+            fewer than W real samples, zero-padded as in training ("final partial window").
     """
 
     index: int
@@ -365,6 +378,7 @@ class EngineUpdate:
     baseline_frozen: bool
     latency_s: float = field(compare=False, repr=False)
     diagnostics: Diagnostics | None = field(default=None, compare=False, repr=False)
+    final_partial_window: bool = False
 
 
 def _lap(timings: dict[str, float], name: str, since: float) -> float:
@@ -441,6 +455,7 @@ class StreamingEngine:
         self._vulnerable = False
         self._overflow_pending = False
         self._finished = False
+        self._flushed = False
         self._smooth = SmoothingState()
         self._turns = TurnState()
         self._latencies: list[float] = []
@@ -521,7 +536,7 @@ class StreamingEngine:
         Raises:
             TypeError / ValueError: malformed chunk (programming error; nothing is buffered).
         """
-        if self._finished:
+        if self._finished or self._flushed:
             raise RuntimeError("call already finished")
         b = _as_chunk(borrower, "borrower")
         a = None if agent is None else _as_chunk(agent, "agent")
@@ -547,6 +562,30 @@ class StreamingEngine:
                 self._next_end += self._h
         return out
 
+    def flush(self) -> EngineUpdate | None:
+        """End of stream: score the final partial window (module docstring), at most once per call.
+
+        Returns that update, or None when there is no partial window, it has fewer real samples
+        than the model's ``min_samples``, or the model does not declare ``supports_partial_windows``.
+        No more audio is accepted afterwards. The window passes through the same stages, smoothing
+        and safety FSM as every other window (:meth:`_update`).
+        """
+        if self._finished:
+            raise RuntimeError("call already finished")
+        if self._flushed:
+            return None
+        self._flushed = True
+        if getattr(self._model, "supports_partial_windows", False) is not True:
+            return None
+        span = final_partial_window(int(self._borrower.total), self._w, self._h)
+        if span is None:
+            return None
+        n_real = span[1] - span[0]
+        min_samples = getattr(self._model, "min_samples", 1)
+        if n_real < (min_samples if isinstance(min_samples, int) and min_samples > 0 else 1):
+            return None  # training drops a window with too few real samples for WavLM
+        return self._update(n_real=n_real)
+
     def finish(self) -> TurnSummary | None:
         """End of call: close the open turn (returned, if any). No more audio is accepted."""
         if self._finished:
@@ -569,8 +608,9 @@ class StreamingEngine:
         return bool(mask.mean() >= mvf), bool(mask[-self._h:].mean() >= mvf)
 
     def _vad_mask(self, audio: NDArray[np.float32]) -> NDArray[np.bool_]:
+        """Per-sample VAD of ``audio`` (a full window, or a final partial window's real samples)."""
         mask = np.asarray(self._vad(audio.copy(), self.config.sample_rate_hz))
-        if mask.shape != (self._w,) or mask.dtype != np.bool_:
+        if mask.shape != audio.shape or mask.dtype != np.bool_:
             raise ValueError("VAD must return a bool mask with one entry per sample")
         return mask
 
@@ -594,7 +634,10 @@ class StreamingEngine:
                     tm[k] = tm.get(k, 0.0) + split[k]
         return time.perf_counter()
 
-    def _update(self) -> EngineUpdate:
+    def _update(self, n_real: int | None = None) -> EngineUpdate:
+        """Score the window ending now: a full window, or (``n_real``) the final partial window made
+        of the last ``n_real`` samples, padded for the model only (streaming/windows.py)."""
+        partial = n_real is not None
         t0 = time.perf_counter()
         tm: dict[str, float] | None = {} if self._diagnostics else None  # stage timings (diagnostics only)
         ts = t0
@@ -610,8 +653,9 @@ class StreamingEngine:
                 self._overflow_pending = False
                 raise _NoScore("input overflow")
             stage = "audio_nonfinite"
-            win = self._borrower.latest(self._w)
-            agent_win = self._agent.latest(self._w) if self._agent is not None else None
+            n_win = n_real if partial else self._w
+            win = self._borrower.latest(n_win)
+            agent_win = self._agent.latest(n_win) if self._agent is not None else None
             if not np.all(np.isfinite(win)) or (agent_win is not None and not np.all(np.isfinite(agent_win))):
                 raise _NoScore("non-finite audio")
             if tm is not None:
@@ -643,7 +687,11 @@ class StreamingEngine:
                 if bool(np.any(frame.updated)):
                     self._absorbed_frames += 1
             stage = "model"
-            raw = self._model.score(win.copy(), sr, frame.z.copy(), frame.missing.copy(), True)
+            if partial:  # training's padding: zeros at the end, mask True on real samples
+                padded, pmask = pad_window(win, self._w)
+                raw = self._model.score(padded, sr, frame.z.copy(), frame.missing.copy(), True, mask=pmask)
+            else:
+                raw = self._model.score(win.copy(), sr, frame.z.copy(), frame.missing.copy(), True)
             if tm is not None:
                 ts = self._model_lap(tm, ts)
             stage = "scores"
@@ -675,7 +723,7 @@ class StreamingEngine:
             if tm is not None:
                 _lap(tm, "safety", ts)
             return self._emit(KIND_WINDOW, t, decision, stage, detail, None, None, None, None,
-                              b_speech, a_speech, frozen, t0, closed, tm=tm)
+                              b_speech, a_speech, frozen, t0, closed, tm=tm, partial=partial)
 
         # commit (only after every stage succeeded)
         self._smooth, self._turns = smooth, turns
@@ -692,13 +740,13 @@ class StreamingEngine:
             if not frame.missing[i] and not frame.fallback[i]
         }
         return self._emit(KIND_WINDOW, t, decision, None, None, scores, smoothed, conf, deviations,
-                          b_speech, a_speech, frozen, t0, closed, tm=tm)
+                          b_speech, a_speech, frozen, t0, closed, tm=tm, partial=partial)
 
     def _emit(
         self, kind: str, t: float, decision: Decision, failure: str | None, detail: str | None,
         scores: Scores | None, smoothed: float | None, conf: float | None, deviations: Mapping[str, float] | None,
         b_speech: bool | None, a_speech: bool | None, frozen: bool, t0: float, closed: TurnSummary | None = None,
-        *, tm: dict[str, float] | None = None,
+        *, tm: dict[str, float] | None = None, partial: bool = False,
     ) -> EngineUpdate:
         ts = time.perf_counter() if tm is not None else 0.0
         reasons = top_reasons(deviations, self._reason_cfg) if deviations is not None else ()
@@ -720,6 +768,7 @@ class StreamingEngine:
             reasons=reasons, reason_text=format_reasons(reasons), borrower_speech=b_speech,
             agent_speech=a_speech, current_turn=summarise(self._turns, self.config.turns),
             closed_turn=closed, baseline_frozen=frozen, latency_s=latency, diagnostics=diag,
+            final_partial_window=partial,
         )
         self._n_updates += 1
         return upd

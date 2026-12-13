@@ -3,7 +3,10 @@
 # HUMAN-OWNED (safety owner, decision D5). An AI agent must not set or change any value in
 # this file without an explicit human instruction (AGENTS.md rule 4, PROJECT_GUIDE 2.3).
 #
-# SKELETON. Every value is a placeholder (null) until the safety owner decides it.
+# PROVISIONAL VALUES (set 2026-12-14). Thresholds come from VALIDATION predictions of run1b on
+# acted speech (CREMA-D + RAVDESS), 18 speakers, clips of 1-3 windows. They are NOT from real calls.
+# Thresholds were calibrated WITH the smoothing set below (ema, alpha 0.3). If smoothing changes, recalibrate.
+# Values marked "design choice" are not calibrated on any data.
 #
 # Invariants that are enforced in CODE (typed action enums), not by this file:
 #   - States: NORMAL -> CAUTION -> DISTRESS_LATCH -> HANDOFF, a one-way ratchet within a call.
@@ -30,52 +33,66 @@ operating_point:
   target_false_alarm_rate: 0.05   # spec: distress recall at a fixed 5% false-alarm rate (Round 1 abstract, Section 8)
 
 thresholds:                   # all REQUIRED (FSM refuses to start while null); distress_latch from validation only
-  caution_enter: null         # smoothed distress prob (or other signal) that moves NORMAL -> CAUTION
-  distress_latch: null        # chosen on VALIDATION at operating_point.target_false_alarm_rate (P4.8 proposal file)
-  min_confidence: null        # below this -> safe branch
+  caution_enter: 0.3722       # PROVISIONAL. 10% per-clip false-alarm row WITH EMA alpha 0.3, recall 0.781 (CI 0.689-0.867). Policy choice: most sensitive row.
+  distress_latch: 0.5053      # PROVISIONAL. 5% per-clip false-alarm row WITH EMA alpha 0.3, recall 0.704 (CI 0.547-0.800). Validation only.
+  min_confidence: 0.35        # DESIGN CHOICE, NOT CALIBRATED. About 2.5x chance for 7 states; below it -> safe branch.
 
 # Provenance of distress_latch, filled when a human copies the validated proposal in.
 threshold_provenance:
-  source_file: null
-  chosen_on: null             # must be: validation
-  date: null
-  reviewed_by: null           # initials only
+  source_file: outputs/calibration_proposal.txt
+  chosen_on: validation       # must be: validation
+  date: 2026-12-14
+  reviewed_by: null           # HUMAN: type your initials here
 
 # CAUTION -> NORMAL relax rule (D5). DISTRESS_LATCH and HANDOFF never relax.
 caution_relax:
-  enabled: null
+  enabled: false              # design choice: nothing ever steps down
   below_prob: null
   hold_s: null
 
 # DISTRESS_LATCH -> HANDOFF transition (D5). REQUIRED: the FSM refuses to start while null.
 handoff:
-  delay_s: null               # seconds after the latch; HANDOFF on the first later update at/after it (0 = next update)
+  delay_s: 5                  # DESIGN CHOICE. Seconds after the latch; HANDOFF on the first later update at/after it (0 = next update)
 
 # Which action the FSM recommends inside a state (D5). null = never offer automatically.
 action_policy:
-  restructure_states: null    # in CAUTION, OFFER_RESTRUCTURING if any of these discrete states'
-  restructure_min_prob: null  # probability >= restructure_min_prob; otherwise SLOW_EMPATHISE. Set both or neither.
+  restructure_states: [stressed]   # DESIGN CHOICE. In CAUTION, OFFER_RESTRUCTURING if any of these discrete states'
+  restructure_min_prob: 0.6        # probability >= restructure_min_prob; otherwise SLOW_EMPATHISE. Set both or neither.
+                                   # HUMAN: check the state name matches what fsm.py expects (null both if unsure).
 
 # Applied UPSTREAM by the streaming engine; the FSM receives the already-smoothed probability.
 smoothing:
-  method: null                # e.g. EMA or moving average over per-second distress probs
-  window_s: null
-  ema_alpha: null
+  method: ema                 # DESIGN CHOICE, NOT TUNED (validation clips have 1-3 windows, so it cannot be tuned here)
+  window_s: null              # leave null unless the engine requires it
+  ema_alpha: 0.3              # about a 3 s time constant at a 1 s hop
 
 audio_quality:                # computed UPSTREAM; any tripped -> audio_quality_ok=False -> FSM safe branch
-  clipping_ratio_max: null
-  dropout_max_s: null
-  min_rms: null
+  # DESIGN CHOICES from validation measurements (A1c): clean 350 windows, telephony 39 windows. Not tuned on real calls.
+  clipping_ratio_max: 0.01    # share of samples with |x| >= 0.99; rejected 0.3% clean, 0% telephony
+  dropout_max_s: 0.5          # longest run of exact zeros; judged on telephony (nothing trips); clean trips are file-start digital silence in RAVDESS
+  min_rms: 0.01               # voiced RMS, full scale 1.0 (about -40 dBFS); rejected 3.4% clean, 0% telephony
 
 # Plain-language reason codes (safety/reason_codes.py). REQUIRED to build reason codes.
 # They describe which interpretable INPUT features moved most vs the caller's own baseline,
 # not the network's internal reasoning.
 reason_codes:
-  top_k: null                 # max reasons shown per update
-  min_abs_z: null             # only |standardised deviation| >= this is reported
-  features: null              # mapping: eGeMAPS feature name -> plain label (lowercase letters, spaces, ()/- ; no digits)
-  # Candidate eGeMAPS v02 names, UNVERIFIED: check them against the opensmile output (P3.1)
-  # before use. eGeMAPS has no direct speech-rate feature; choosing a proxy is a human decision.
+  top_k: 3                    # DESIGN CHOICE, untuned
+  min_abs_z: 1.5              # DESIGN CHOICE, untuned
+  features:                   # DESIGN CHOICE. Names verified against the extractor's real column list (A1b).
+    F0semitoneFrom27.5Hz_sma3nz_amean: "pitch"
+    F0semitoneFrom27.5Hz_sma3nz_stddevNorm: "pitch variation"
+    F0semitoneFrom27.5Hz_sma3nz_pctlrange0-2: "pitch range"
+    loudness_sma3_amean: "loudness"
+    loudness_sma3_stddevNorm: "loudness variation"
+    jitterLocal_sma3nz_amean: "voice tremor (jitter)"
+    shimmerLocaldB_sma3nz_amean: "volume wobble (shimmer)"
+    HNRdBACF_sma3nz_amean: "voice clarity (harmonics to noise)"
+    MeanUnvoicedSegmentLength: "pause length"
+    VoicedSegmentsPerSec: "speech bursts per second"
+    derived_speech_rate_proxy: "speech rate (proxy)"
+    derived_pause_ratio_proxy: "pause share (proxy)"
+  # Candidate eGeMAPS v02 names (historical note; the mapping above uses the verified list).
+  #  eGeMAPS has no direct speech-rate feature; choosing a proxy is a human decision.
   #   F0semitoneFrom27.5Hz_sma3nz_stddevNorm  -> e.g. "pitch variance"
   #   F0semitoneFrom27.5Hz_sma3nz_amean       -> e.g. "pitch"
   #   loudness_sma3_amean                     -> e.g. "loudness"
@@ -86,5 +103,5 @@ reason_codes:
 
 # Audit log (safety/audit_log.py). enabled is REQUIRED (true/false); dir required if true.
 audit_log:
-  enabled: null
-  dir: null                   # under logs/ (git-ignored). Entries never contain audio or personal data.
+  enabled: true
+  dir: logs/audit             # under logs/ (git-ignored). Entries never contain audio or personal data.

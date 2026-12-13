@@ -528,8 +528,20 @@ def test_engine_refuses_to_start_and_error_surfaces(override: dict[str, Any], er
                         FakeModel(faults), make_vad(faults))
 
 
-def test_engine_refuses_real_null_safety_yaml() -> None:
-    real = yaml.safe_load((CONFIGS / "safety.yaml").read_text(encoding="utf-8"))
+FSM_REQUIRED = [("thresholds", "caution_enter"), ("thresholds", "distress_latch"),
+                ("thresholds", "min_confidence"), ("handoff", "delay_s")]
+
+
+def _real_safety_with_null(section: str, key: str) -> dict[str, Any]:
+    """IN-MEMORY copy of the real safety.yaml with one FSM-required key nulled (file untouched)."""
+    real = copy.deepcopy(yaml.safe_load((CONFIGS / "safety.yaml").read_text(encoding="utf-8")))
+    real[section][key] = None
+    return real
+
+
+@pytest.mark.parametrize("section,key", FSM_REQUIRED)
+def test_engine_refuses_real_null_safety_yaml(section: str, key: str) -> None:
+    real = _real_safety_with_null(section, key)
     faults = Faults()
     with pytest.raises(SafetyConfigError):
         StreamingEngine(STREAM_CFG, real, BASE_CFG, POP, make_features(faults), FakeModel(faults), make_vad(faults))
@@ -547,13 +559,15 @@ def _real_cfgs_with_stats_path(path: Path) -> list[dict[str, Any]]:
     return [model, data, safety, streaming]
 
 
-def test_engine_from_real_configs_refuses_while_safety_yaml_is_null(tmp_path: Path) -> None:
+@pytest.mark.parametrize("section,key", FSM_REQUIRED)
+def test_engine_from_real_configs_refuses_while_safety_yaml_is_null(tmp_path: Path, section: str, key: str) -> None:
     # a small VALID statistics file from fake training frames (2 features, 4 frames; test data only)
     stats = PopulationStats.compute(np.array([[9.0, 0.4], [10.0, 0.5], [11.0, 0.6], [10.0, 0.5]]), FEATURES,
                                     split="train").save(tmp_path / "population_stats_test.json")
+    model, data, _, streaming = _real_cfgs_with_stats_path(stats)
     faults = Faults()
-    with pytest.raises(SafetyConfigError):  # the human-owned safety.yaml is still null -> refuse to start
-        engine_from_configs(*_real_cfgs_with_stats_path(stats), model=FakeModel(faults),
+    with pytest.raises(SafetyConfigError):  # an FSM-required safety value nulled (in memory) -> refuse to start
+        engine_from_configs(model, data, _real_safety_with_null(section, key), streaming, model=FakeModel(faults),
                             features=make_features(faults))
 
 
