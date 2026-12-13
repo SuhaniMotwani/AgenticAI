@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VAANI-Safe: the call room</title>
+<!-- no favicon request (an empty data URL); every other file is served by the local demo server -->
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="strip">
+  <div class="wordmark">
+    <h1>VAANI-Safe</h1>
+    <span class="sub">the call room: voice only, no words</span>
+  </div>
+  <div class="clock">
+    <span class="label">call clock</span>
+    <span id="clock" class="figure" aria-live="off">--:--</span>
+  </div>
+  <div class="stamp-wrap">
+    <div id="stamp" class="stamp" data-kind="wait">source: waiting</div>
+    <span id="stamp-sub" class="stamp-sub"></span>
+  </div>
+  <div id="conn" class="conn" data-state="connecting" role="status">connecting</div>
+  <div class="latency">
+    <span class="label">latency per update, budget 500 ms</span>
+    <div class="gauge" id="gauge" aria-hidden="true"></div>
+    <div class="lat-figs">
+      <span>last <span id="lat-last" class="figure">n/a</span></span>
+      <span id="lat-p95">rolling p95: n/a</span>
+    </div>
+  </div>
+</header>
+
+<main class="room">
+  <section class="panel roll-panel" aria-labelledby="roll-title">
+    <div class="panel-head">
+      <h2 id="roll-title"><span class="num">1</span>Paper roll</h2>
+      <p id="warmup" class="note"></p>
+      <div id="session-end" class="session-end"></div>
+    </div>
+    <div class="roll-wrap">
+      <canvas id="roll" role="img" aria-label="Paper roll: borrower voice envelope with arousal, valence and distress traces, agent channel (not analysed) and the state ribbon"></canvas>
+    </div>
+    <div class="keys">
+      <p class="trace-key" aria-label="trace key">
+        <span><i class="k-voiced" aria-hidden="true"></i>voiced (shaded)</span>
+        <span><svg viewBox="0 0 34 12" aria-hidden="true"><line x1="0" y1="6" x2="34" y2="6" class="k-arousal"/></svg>arousal</span>
+        <span><svg viewBox="0 0 34 12" aria-hidden="true"><line x1="0" y1="6" x2="34" y2="6" class="k-valence"/></svg>valence</span>
+        <span><svg viewBox="0 0 34 12" aria-hidden="true"><line x1="0" y1="6" x2="34" y2="6" class="k-distress"/><rect x="14" y="3" width="6" height="6" class="k-distress-mark"/></svg>distress p</span>
+      </p>
+      <div id="legend" class="legend" aria-label="state ribbon legend"></div>
+    </div>
+    <p id="caption" class="caption" aria-live="polite"><span class="lead">NOW</span><span id="caption-text">Waiting for the first update from the source.</span></p>
+  </section>
+
+  <aside class="panel plane-panel" aria-labelledby="plane-title">
+    <div class="panel-head">
+      <h2 id="plane-title"><span class="num">2</span>Arousal and valence</h2>
+      <div id="clip-switch" class="clip-switch" role="group" aria-label="clip shown in the side panels"></div>
+    </div>
+    <div class="plane-wrap">
+      <canvas id="plane" role="img" aria-label="Arousal against valence, the current point and a 20 second trail"></canvas>
+    </div>
+    <p class="readout">
+      <span>arousal<span id="ro-arousal" class="figure">n/a</span></span>
+      <span>valence<span id="ro-valence" class="figure">n/a</span></span>
+    </p>
+  </aside>
+
+  <div class="lower">
+    <section class="panel docket-panel" aria-labelledby="docket-title">
+      <div class="panel-head"><h2 id="docket-title"><span class="num">4</span>Action, as received</h2></div>
+      <div id="docket" class="docket" data-signal="false">
+        <div id="d-action" class="action">n/a</div>
+        <dl>
+          <dt>safety state</dt><dd id="d-state">n/a</dd>
+          <dt>distress alert</dt><dd id="d-alert">n/a</dd>
+          <dt>confidence</dt><dd id="d-conf">n/a</dd>
+          <dt>safe branch</dt><dd id="d-safe">n/a</dd>
+          <dt>reason codes</dt><dd><ul id="d-reasons"><li>n/a</li></ul></dd>
+        </dl>
+      </div>
+    </section>
+    <section class="panel audit-panel" aria-labelledby="audit-title">
+      <div class="panel-head"><h2 id="audit-title"><span class="num">5</span>Audit tail, last 6 entries</h2><span class="label">newest first</span></div>
+      <table class="audit">
+        <thead><tr><th>seq</th><th>t (s)</th><th>state</th><th>action</th><th>conf</th><th>reason codes</th></tr></thead>
+        <tbody id="audit"><tr class="empty"><td colspan="6">no audit entries yet</td></tr></tbody>
+      </table>
+    </section>
+  </div>
+
+  <section class="panel ratchet-panel" aria-labelledby="ratchet-title">
+    <div class="panel-head"><h2 id="ratchet-title"><span class="num">3</span>Safety ratchet</h2></div>
+    <ol id="ratchet" class="stairs" data-latched="false" aria-label="Safety ratchet stations, lowest to highest">
+      <li class="station" data-station="NORMAL" style="--step: 0"><span class="now">now</span><span class="block"><span class="name">NORMAL</span></span></li>
+      <li class="station" data-station="CAUTION" style="--step: 1"><span class="now">now</span><span class="block"><span class="name">CAUTION</span></span></li>
+      <li class="station" data-station="DISTRESS_LATCH" style="--step: 2"><span class="now">now</span><span class="block">
+        <svg class="latch" viewBox="0 0 24 30" aria-hidden="true">
+          <path class="shackle-closed" d="M6 14 V9 a6 6 0 0 1 12 0 V14"/>
+          <path class="shackle-open" d="M6 14 V4 a6 6 0 0 1 12 0 V8"/>
+          <rect class="lock-body" x="2.5" y="14" width="19" height="14"/>
+        </svg>
+        <span class="name">DISTRESS_<wbr>LATCH</span></span></li>
+      <li class="station" data-station="HANDOFF" style="--step: 3"><span class="now">now</span><span class="block"><span class="name">HANDOFF</span></span></li>
+    </ol>
+    <p id="latch-note" class="latch-note" data-latched="false"></p>
+  </section>
+</main>
+
+<p id="page-error" class="page-error" role="alert" hidden></p>
+</body>
+</html>

@@ -369,6 +369,7 @@ INFERENCE_FILES = [
     *sorted((SRC / "vaani" / "safety").glob("*.py")),
     *sorted((SRC / "vaani" / "streaming").glob("*.py")),
     *sorted((SRC / "vaani" / "audio").glob("*.py")),
+    *sorted((SRC / "vaani" / "demo").glob("*.py")),  # demo backend (D1): inference side
     *sorted((SRC / "vaani").glob("__init__.py")),
     *sorted((SRC / "vaani" / "models").glob("__init__.py")),
 ]

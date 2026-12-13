@@ -54,6 +54,27 @@ so every reason is a deviation from the CALLER'S OWN baseline.
 Latency: each update's processing time (``time.perf_counter``) is kept in memory for
 p50/p95 reporting (target < 500 ms, PROJECT_GUIDE Section 2 item 5). It is measurement only
 and never influences an output.
+
+Diagnostics (optional, ``diagnostics=True``; default OFF)
+--------------------------------------------------------
+With diagnostics off, nothing below runs and every output is exactly as before
+(``EngineUpdate.diagnostics`` is None). With it on, each update also carries a
+:class:`Diagnostics` object, built AFTER the safety layer has run and never passed to it
+(FSM input, reason codes and audit log are unchanged):
+
+- ``stage_timings_ms``: wall time (``time.perf_counter``) of the stages that really ran in this
+  update, in pipeline order; a stage that did not run (or failed) is absent. Keys:
+  ``window_assembly``, ``vad``, ``audio_quality``, ``egemaps``, ``baselining``, then either
+  ``wavlm`` + ``fusion_heads`` (when the model reports that split through an optional
+  ``stage_timings_ms()`` method, as ``TorchFusionAdapter`` does) or ``model`` (the whole
+  scoring call), then ``postprocess`` (score checks, smoothing, confidence, turn aggregation)
+  and ``safety`` (FSM step, reason codes, audit record, baseline freeze glue).
+- ``baseline_warmup_done``: the call baseline has absorbed at least ``warmup_voiced_s`` worth of
+  voiced frames (frames in which any feature updated the statistics), i.e. it has left the
+  exact running-statistics phase. Display only.
+- ``top_deviations``: on a scored window, the 5 baselined eGeMAPS features with the largest
+  ``|z|`` among those not missing and not on the population fallback (the same set the
+  reason codes use), as ``(name, z)``; ties by name. None when the window was not scored.
 """
 
 from __future__ import annotations
@@ -98,6 +119,14 @@ STAGES: tuple[str, ...] = (
     "model", "scores", "smoothing", "confidence", "aggregation",
 )
 _TIME_TOL = 1e-9
+
+# Diagnostics (measurement only): stage names in pipeline order; the model may split its own.
+DIAG_STAGES: tuple[str, ...] = (
+    "window_assembly", "vad", "audio_quality", "egemaps", "baselining", "wavlm", "fusion_heads", "model",
+    "postprocess", "safety",
+)
+MODEL_SUBSTAGES: frozenset[str] = frozenset({"wavlm", "fusion_heads"})
+TOP_DEVIATIONS = 5
 
 
 class StreamingConfigError(ValueError):
@@ -280,6 +309,18 @@ class RingBuffer:
 
 # ============================================================================ outputs
 @dataclass(frozen=True)
+class Diagnostics:
+    """Measurement / display extras of one update (engine built with ``diagnostics=True``).
+
+    Never given to the safety layer and never used to compute any other output.
+    """
+
+    stage_timings_ms: Mapping[str, float]
+    baseline_warmup_done: bool
+    top_deviations: tuple[tuple[str, float], ...] | None
+
+
+@dataclass(frozen=True)
 class EngineUpdate:
     """One engine output (shown to the human agent; audit-logged through safety/audit_log).
 
@@ -301,6 +342,8 @@ class EngineUpdate:
         closed_turn: The turn this update closed, if any.
         baseline_frozen: Whether the baseline was frozen when this window was processed.
         latency_s: Processing time of this update (measurement only; not compared).
+        diagnostics: :class:`Diagnostics` when the engine was built with ``diagnostics=True``,
+            else None (measurement only; not compared, not in repr).
     """
 
     index: int
@@ -321,6 +364,14 @@ class EngineUpdate:
     closed_turn: TurnSummary | None
     baseline_frozen: bool
     latency_s: float = field(compare=False, repr=False)
+    diagnostics: Diagnostics | None = field(default=None, compare=False, repr=False)
+
+
+def _lap(timings: dict[str, float], name: str, since: float) -> float:
+    """Add the time since ``since`` to ``timings[name]`` (ms); return the new start time."""
+    now = time.perf_counter()
+    timings[name] = timings.get(name, 0.0) + (now - since) * 1000.0
+    return now
 
 
 # ============================================================================ engine
@@ -336,6 +387,8 @@ class StreamingEngine:
         features: FeatureFn,
         model: ScoringModel,
         vad: Vad,
+        *,
+        diagnostics: bool = False,
     ) -> None:
         """Start a call. Any invalid or null config RAISES here: the engine refuses to start.
 
@@ -348,9 +401,13 @@ class StreamingEngine:
             features: Window -> named feature values (e.g. :func:`egemaps_feature_fn`).
             model: A :class:`ScoringModel`.
             vad: Window -> per-sample speech mask.
+            diagnostics: Attach :class:`Diagnostics` to every update (default False: off, and
+                every output exactly as without it). Measurement only; never reaches the FSM.
         """
         if not isinstance(config, StreamingConfig):
             raise TypeError("config must be a StreamingConfig")
+        if not isinstance(diagnostics, bool):
+            raise TypeError("diagnostics must be a bool")
         # --- fail-closed construction: none of these errors is caught
         self._fsm = SafetyFSM(SafetyConfig.from_dict(safety_cfg))
         self._reason_cfg = ReasonCodeConfig.from_dict(safety_cfg)
@@ -387,6 +444,9 @@ class StreamingEngine:
         self._smooth = SmoothingState()
         self._turns = TurnState()
         self._latencies: list[float] = []
+        # diagnostics (measurement only; read by nothing but _diagnostics_of)
+        self._diagnostics = diagnostics
+        self._absorbed_frames = 0
 
     # ------------------------------------------------------------------ read-only views
     @property
@@ -405,6 +465,11 @@ class StreamingEngine:
     @property
     def audit_entries(self) -> tuple[AuditEntry, ...]:
         return tuple(self._audit.entries)
+
+    @property
+    def diagnostics(self) -> bool:
+        """True if updates carry :class:`Diagnostics`."""
+        return self._diagnostics
 
     @property
     def latencies_s(self) -> tuple[float, ...]:
@@ -431,11 +496,15 @@ class StreamingEngine:
             return None
         self._vulnerable = True
         t0 = time.perf_counter()
+        tm: dict[str, float] | None = {} if self._diagnostics else None
         t = self._borrower.total / self.config.sample_rate_hz
         frozen = self._baseline.frozen
+        ts = time.perf_counter() if tm is not None else 0.0
         decision = self._fsm.step(self._safe_input(t))
+        if tm is not None:
+            _lap(tm, "safety", ts)
         return self._emit(KIND_VULNERABILITY, t, decision, failure=None, detail=None, scores=None, smoothed=None,
-                          conf=None, deviations=None, b_speech=None, a_speech=None, frozen=frozen, t0=t0)
+                          conf=None, deviations=None, b_speech=None, a_speech=None, frozen=frozen, t0=t0, tm=tm)
 
     def note_input_overflow(self) -> None:
         """The audio source lost samples: the next window is not scored (safe branch)."""
@@ -505,8 +574,30 @@ class StreamingEngine:
             raise ValueError("VAD must return a bool mask with one entry per sample")
         return mask
 
+    def _model_lap(self, tm: dict[str, float], since: float) -> float:
+        """Diagnostics: the model's own wavlm / fusion_heads split if it reports one, else ``model``."""
+        total = (time.perf_counter() - since) * 1000.0
+        split: dict[str, float] | None = None
+        report = getattr(self._model, "stage_timings_ms", None)
+        if callable(report):
+            try:
+                got = {str(k): float(v) for k, v in dict(report()).items()}
+                if got and set(got) <= MODEL_SUBSTAGES and all(math.isfinite(v) and v >= 0 for v in got.values()):
+                    split = got
+            except Exception:  # a broken report only loses the split, never the update
+                split = None
+        if split is None:
+            tm["model"] = tm.get("model", 0.0) + total
+        else:
+            for k in ("wavlm", "fusion_heads"):
+                if k in split:
+                    tm[k] = tm.get(k, 0.0) + split[k]
+        return time.perf_counter()
+
     def _update(self) -> EngineUpdate:
         t0 = time.perf_counter()
+        tm: dict[str, float] | None = {} if self._diagnostics else None  # stage timings (diagnostics only)
+        ts = t0
         sr = self.config.sample_rate_hz
         t = self._borrower.total / sr
         frozen = self._baseline.frozen
@@ -523,10 +614,14 @@ class StreamingEngine:
             agent_win = self._agent.latest(self._w) if self._agent is not None else None
             if not np.all(np.isfinite(win)) or (agent_win is not None and not np.all(np.isfinite(agent_win))):
                 raise _NoScore("non-finite audio")
+            if tm is not None:
+                ts = _lap(tm, "window_assembly", ts)
             stage = "vad"
             mask = self._vad_mask(win)
             window_voiced, b_speech = self._speech(mask)
             a_speech = self._speech(self._vad_mask(agent_win))[1] if agent_win is not None else False
+            if tm is not None:
+                ts = _lap(tm, "vad", ts)
             stage = "silence"
             if not window_voiced:
                 raise _NoScore("silence")
@@ -534,13 +629,23 @@ class StreamingEngine:
             problems = audio_quality_problems(win, mask, sr, self._quality, self.config.clip_level)
             if problems:
                 raise _NoScore(",".join(problems))
+            if tm is not None:
+                ts = _lap(tm, "audio_quality", ts)
             stage = "features"
             feats = self._features(win.copy(), sr)
             vec = np.array([float(feats[n]) for n in self._feature_names], dtype=np.float64)
+            if tm is not None:
+                ts = _lap(tm, "egemaps", ts)
             stage = "baseline"
             frame = self._baseline.update(vec, True)
+            if tm is not None:
+                ts = _lap(tm, "baselining", ts)
+                if bool(np.any(frame.updated)):
+                    self._absorbed_frames += 1
             stage = "model"
             raw = self._model.score(win.copy(), sr, frame.z.copy(), frame.missing.copy(), True)
+            if tm is not None:
+                ts = self._model_lap(tm, ts)
             stage = "scores"
             scores = check_scores(raw, self._state_names)
             stage = "smoothing"
@@ -555,6 +660,8 @@ class StreamingEngine:
                 TurnPoint(t, b_speech, a_speech, scores.distress_prob, dict(scores.state_probs)),
                 self.config.turns,
             )
+            if tm is not None:
+                ts = _lap(tm, "postprocess", ts)
         except Exception as exc:  # deliberately broad: every failure -> FSM safe branch
             detail = str(exc) if isinstance(exc, _NoScore) else type(exc).__name__
             if b_speech is not None:  # VAD worked: the turn boundaries still advance (unscored point)
@@ -563,28 +670,37 @@ class StreamingEngine:
                                                     self.config.turns)
                 except Exception:
                     closed = None
+            ts = time.perf_counter() if tm is not None else 0.0
             decision = self._fsm.step(self._safe_input(t))
+            if tm is not None:
+                _lap(tm, "safety", ts)
             return self._emit(KIND_WINDOW, t, decision, stage, detail, None, None, None, None,
-                              b_speech, a_speech, frozen, t0, closed)
+                              b_speech, a_speech, frozen, t0, closed, tm=tm)
 
         # commit (only after every stage succeeded)
         self._smooth, self._turns = smooth, turns
+        if tm is not None:
+            ts = time.perf_counter()
         decision = self._fsm.step(FSMInput(
             t_s=t, distress_prob=smoothed, state_probs=dict(scores.state_probs), arousal=scores.arousal,
             valence=scores.valence, confidence=conf, audio_quality_ok=True, vulnerability_flag=self._vulnerable,
         ))
+        if tm is not None:
+            _lap(tm, "safety", ts)
         deviations = {
             n: float(frame.z[i]) for i, n in enumerate(self._feature_names)
             if not frame.missing[i] and not frame.fallback[i]
         }
         return self._emit(KIND_WINDOW, t, decision, None, None, scores, smoothed, conf, deviations,
-                          b_speech, a_speech, frozen, t0, closed)
+                          b_speech, a_speech, frozen, t0, closed, tm=tm)
 
     def _emit(
         self, kind: str, t: float, decision: Decision, failure: str | None, detail: str | None,
         scores: Scores | None, smoothed: float | None, conf: float | None, deviations: Mapping[str, float] | None,
         b_speech: bool | None, a_speech: bool | None, frozen: bool, t0: float, closed: TurnSummary | None = None,
+        *, tm: dict[str, float] | None = None,
     ) -> EngineUpdate:
+        ts = time.perf_counter() if tm is not None else 0.0
         reasons = top_reasons(deviations, self._reason_cfg) if deviations is not None else ()
         self._audit.record(decision, conf, reasons)
         # Freeze glue: frozen while >= CAUTION; unfrozen only when back in NORMAL.
@@ -592,17 +708,31 @@ class StreamingEngine:
             self._baseline.freeze()
         elif decision.state == SafetyState.NORMAL:
             self._baseline.unfreeze()
+        if tm is not None:
+            _lap(tm, "safety", ts)
         latency = time.perf_counter() - t0
         self._latencies.append(latency)
+        # Diagnostics are assembled only now, after the safety layer has run (it never sees them).
+        diag = self._diagnostics_of(tm, deviations) if tm is not None else None
         upd = EngineUpdate(
             index=self._n_updates, kind=kind, t_s=t, decision=decision, scored=scores is not None,
             failure=failure, failure_detail=detail, scores=scores, smoothed_distress=smoothed, confidence=conf,
             reasons=reasons, reason_text=format_reasons(reasons), borrower_speech=b_speech,
             agent_speech=a_speech, current_turn=summarise(self._turns, self.config.turns),
-            closed_turn=closed, baseline_frozen=frozen, latency_s=latency,
+            closed_turn=closed, baseline_frozen=frozen, latency_s=latency, diagnostics=diag,
         )
         self._n_updates += 1
         return upd
+
+    def _diagnostics_of(self, tm: dict[str, float], deviations: Mapping[str, float] | None) -> Diagnostics:
+        """Measurement-only extras of this update (see the module docstring)."""
+        timings = {k: tm[k] for k in DIAG_STAGES if k in tm}
+        top = None
+        if deviations is not None:
+            ranked = sorted(deviations.items(), key=lambda kv: (-abs(kv[1]), kv[0]))
+            top = tuple((str(n), float(z)) for n, z in ranked[:TOP_DEVIATIONS])
+        warm = self._absorbed_frames >= self._baseline.config.warmup_frames
+        return Diagnostics(stage_timings_ms=timings, baseline_warmup_done=warm, top_deviations=top)
 
 
 def _as_chunk(x: Any, name: str) -> NDArray[np.float32]:
@@ -634,12 +764,13 @@ def engine_from_configs(
     *,
     features: FeatureFn | None = None,
     vad: Vad | None = None,
+    diagnostics: bool = False,
 ) -> StreamingEngine:
     """Build a new per-call engine from the parsed configs. Raises while any required value is null.
 
     ``features`` defaults to the openSMILE eGeMAPS backend; ``vad`` to the energy VAD
     (streaming.yaml ``vad``). Population statistics are READ from model.yaml
-    ``baselining.population_stats_path``.
+    ``baselining.population_stats_path``. ``diagnostics`` (default off): see the module docstring.
     """
     config = StreamingConfig.from_yamls(model_cfg, data_cfg, streaming_cfg)
     baseline_cfg = BaselineConfig.from_model_yaml(model_cfg)
@@ -650,4 +781,5 @@ def engine_from_configs(
         from vaani.features.egemaps import opensmile_backend  # lazy: opensmile only when needed
 
         features = egemaps_feature_fn(opensmile_backend()[0])
-    return StreamingEngine(config, safety_cfg, baseline_cfg, population, features, model, vad)
+    return StreamingEngine(config, safety_cfg, baseline_cfg, population, features, model, vad,
+                           diagnostics=diagnostics)
