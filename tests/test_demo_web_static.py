@@ -119,6 +119,9 @@ def test_html_loads_only_local_files() -> None:
     for ref in refs:
         if ref == "data:,":  # the empty favicon (stops the browser asking for /favicon.ico)
             continue
+        if ref.startswith("#"):  # an in-page section link: its target must exist on the page
+            assert re.search(rf"""\bid=["']{re.escape(ref[1:])}["']""", html), f"{ref} has no target"
+            continue
         assert ":" not in ref and not ref.startswith("//"), ref
         assert (WEB / ref).is_file(), f"{ref} does not exist in demo/web"
 
@@ -243,6 +246,129 @@ def test_required_labels_are_present() -> None:
     assert "negative" in js["plane.js"] and "positive" in js["plane.js"]
 
 
+# ============================================================================ D2b: the scrolling page
+SECTIONS = [  # (number, id, heading) in page order
+    (1, "live-call", "Live call"),
+    (2, "voice-map", "Voice map"),
+    (3, "audit-trail", "Audit trail"),
+    (4, "under-the-hood", "Under the hood"),
+    (5, "same-sentence", "Same sentence, different voice"),
+    (6, "handoff", "How distress becomes a human handoff"),
+    (7, "scope", "Scope and limits"),
+]
+D2_PALETTE = {  # the D2 colours; D2b adds none
+    "--paper": "#f3eee2", "--paper-hi": "#faf7ef", "--grid": "#e3dac6", "--grid-major": "#cfc2a5",
+    "--ink": "#1c1b18", "--ink-soft": "#4a463e", "--muted": "#3e5c58", "--muted-wash": "#d9ded5",
+    "--signal": "#b3301a",
+}
+
+
+def _section_html(html: str, sid: str) -> str:
+    m = re.search(rf"""<section\b[^>]*\bid=["']{sid}["'][^>]*>(.*?)</section>""", html, re.S)
+    assert m, f"section #{sid} not found"
+    return m.group(0)
+
+
+def test_sections_1_to_7_have_ids_numbered_headings_and_nav_links() -> None:
+    html = text("index.html")
+    found = re.findall(r"""<section\b[^>]*\bid=["']([\w-]+)["'][^>]*\bdata-section=["'](\d)["']""", html)
+    assert found == [(sid, str(n)) for n, sid, _ in SECTIONS], found
+    nav = re.search(r"<nav\b[^>]*class=\"sections-nav\"[^>]*>(.*?)</nav>", html, re.S)
+    assert nav, "no section nav"
+    links = re.findall(r"""<a href=["']#([\w-]+)["']><span class="num">(\d)</span>""", nav.group(1))
+    assert links == [(sid, str(n)) for n, sid, _ in SECTIONS], links
+    for n, sid, heading in SECTIONS:
+        sec = _section_html(html, sid)
+        h2 = re.search(r"<h2\b[^>]*>\s*<span class=\"num\">(\d)</span>([^<]+)", sec)
+        assert h2 and h2.group(1) == str(n) and h2.group(2).strip() == heading, (sid, h2 and h2.groups())
+    app = text("app.js")
+    m = re.search(r"const SECTIONS = \[([^\]]*)\]", app)
+    assert m and re.findall(r'"([\w-]+)"', m.group(1)) == [sid for _, sid, _ in SECTIONS]  # keys 1-7
+
+
+def test_sticky_status_bar_shows_state_action_and_uncalibrated_distress() -> None:
+    html = text("index.html")
+    bar = re.search(r"""<div id="topbar" class="topbar">(.*?)\n</div>""", html, re.S)
+    assert bar, "no sticky bar"
+    body = bar.group(1)
+    for i in ("sb-state", "sb-action", "sb-distress", "sb-sample"):
+        assert f'id="{i}"' in body, i
+    assert "distress (uncalibrated)" in body and ">SAMPLE DATA<" in body
+    assert html.index('id="topbar"') < html.index("<main>"), "the bar comes first"
+    css = text("app.css")
+    rule = re.search(r"\.topbar\s*\{([^}]*)\}", css).group(1)
+    assert re.search(r"position:\s*sticky", rule) and re.search(r"top:\s*0", rule)
+    app = text("app.js")
+    assert "statusParts(u)" in app and '$("sb-state").textContent = s.state' in app
+    assert re.search(r"\.sec\s*\{[^}]*scroll-margin-top:\s*var\(--bar-h\)", css)  # headings never under the bar
+
+
+def test_first_section_holds_the_roll_the_safety_strip_and_the_action_only() -> None:
+    sec = _section_html(text("index.html"), "live-call")
+    for must in ('id="roll"', 'id="caption"', 'class="safety-strip"', 'id="ratchet"', 'id="latch-note"',
+                 'id="s-action"', 'id="s-reasons"', 'id="clock"', 'id="stamp"', 'id="conn"', 'id="gauge"'):
+        assert must in sec, must
+    assert sec.count('class="safety-strip"') == 1, "exactly one safety strip"
+    for elsewhere in ('id="plane-1"', 'id="audit"', 'id="docket"', 'id="limits"', 'id="legend-scope"'):
+        assert elsewhere not in sec, f"{elsewhere} belongs below the first screen"
+    # the legend sits in the collapsible key, closed by default, with a one-line summary
+    key = re.search(r"<details id=\"key\" class=\"key\">\s*<summary>([^<]+)</summary>(.*?)</details>", sec, re.S)
+    assert key and 'id="legend"' in key.group(2) and "\n" not in key.group(1)
+    assert "<details id=\"key\" class=\"key\" open" not in sec
+    # the caption sits directly under the roll
+    assert re.search(r'<div class="roll-wrap">\s*<canvas id="roll".*?</div>\s*<p id="caption"', sec, re.S)
+    css = text("app.css")
+    assert re.search(r"\.screen-one\s*\{[^}]*height:\s*calc\(100vh - var\(--bar-h\)\)", css)
+
+
+def test_no_new_colours() -> None:
+    colours = {k: v.strip().lower() for k, v in css_root_vars().items() if v.strip().startswith("#")}
+    assert colours == D2_PALETTE
+
+
+def test_no_font_size_under_16px_anywhere() -> None:
+    css = text("app.css")
+    assert not re.search(r"(?<![-\w])font\s*:", css), "no font shorthand (sizes are checked one by one)"
+    for s in re.findall(r"font-size\s*:\s*([^;]+);", css):
+        assert re.fullmatch(r"\d+(?:\.\d+)?px", s.strip()) and float(s.strip()[:-2]) >= 16, s
+    html = text("index.html")
+    assert "font-size" not in html and "<font" not in html.lower()
+    for p in js_files():  # canvas text sizes passed by name
+        src = p.read_text(encoding="utf-8")
+        for n in re.findall(r"\bsize\s*[:=]\s*(\d+)", src):
+            assert int(n) >= 16, (p.name, n)
+        assert "fontSize" not in src and "font-size" not in src, p.name
+
+
+def test_keys_and_smooth_scrolling_respect_reduced_motion() -> None:
+    app = text("app.js")
+    for key in ('e.key === " "', 'e.key === "r"', 'e.key === "f"', r"/^[1-7]$/.test(e.key)", 'e.key === "?"'):
+        assert key in app, key
+    assert 'behavior: reducedMotion.matches ? "auto" : "smooth"' in app
+    css = text("app.css")
+    smooth = [m.start() for m in re.finditer(r"scroll-behavior:\s*smooth", css)]
+    block = re.search(r"@media \(prefers-reduced-motion: no-preference\)\s*\{\s*html\s*\{\s*scroll-behavior:\s*smooth;\s*\}\s*\}",
+                      css)
+    assert block and smooth == [block.start() + block.group(0).index("scroll-behavior")], "smooth only when allowed"
+    html = text("index.html")
+    assert 'id="help"' in html and "hidden" in re.search(r'<div id="help"[^>]*>', html).group(0)
+
+
+def test_label_bugs_fixed_in_the_canvas_code() -> None:
+    roll = text("js/roll.js")
+    assert "`p ${p}`" not in roll and "`p${p}`" not in roll and '"p ' not in roll, "no p0 / p1 scale labels"
+    assert '"high"' in roll and '"low"' in roll
+    assert "TITLE_H" in roll and "laneTitle(ctx, pal, title, x0, top)" in roll  # titles above the lanes
+    assert "textBox(ctx, pal, label, x0 + 6, mid + 6)" not in roll  # the agent title is no longer on its line
+    plane = text("js/plane.js")
+    # axis labels are drawn outside the square: above y0, below y0 + s, left of x0, right of x0 + s
+    assert "y0 - 16" in plane and "y0 + s + 16" in plane and "x0 - 16" in plane and "x0 + s + 16" in plane
+    assert "fillRect(x0 + (s - tw)" not in plane, "no message box drawn over the plane"
+    css = text("app.css")
+    assert "text-overflow" not in css, "long strings wrap, never truncate"
+    assert re.search(r"\[hidden\]\s*\{\s*display:\s*none\s*!important", css)
+
+
 # ============================================================================ displays, never decides
 def test_page_never_assigns_or_hard_codes_a_safety_state_or_action() -> None:
     for p in js_files():
@@ -323,6 +449,18 @@ check("trend", F.distressTrend([{ t: 0, v: 0.1 }, { t: 3, v: 0.5 }]) === "rising
   && F.distressTrend([{ t: 0, v: 0.5 }, { t: 3, v: 0.51 }]) === "steady"
   && F.distressTrend([{ t: 0, v: null }, { t: 3, v: 0.5 }]) === null
   && F.distressTrend([{ t: 2, v: 0.1 }, { t: 3, v: 0.5 }]) === null);
+
+// sticky bar: state and action verbatim, the received smoothed distress, the received alert flag
+const sp = F.statusParts(nul);
+check("status bar verbatim", sp.state === "X_STATE_AS_RECEIVED" && sp.action === "Y_ACTION_AS_RECEIVED"
+  && sp.distress === "n/a" && sp.signal === false);
+const sl = F.statusParts(last);
+check("status bar from fields", sl.state === last.fsm_state && sl.action === last.action
+  && sl.distress === F.fmt(last.smoothed.distress_prob) && sl.signal === (last.distress_alert === true));
+check("status bar empty", F.statusParts(null).state === "n/a" && F.statusParts(null).action === "n/a");
+check("plane note", F.planeNote(null) === "no point yet" && F.planeNote(nul) === "no value in the latest window"
+  && F.planeNote(last) === "" && F.planeNote({ ...last, valence: null }) === "no value in the latest window"
+  && F.planeNote({ ...last, arousal: null }) === "no value in the latest window");
 
 check("stamp sample", F.sourceStamp({ mode: "fixture", sample: true, banner: "SAMPLE DATA" }, last).text === "SAMPLE DATA");
 const eng = { ...last, source: "engine", checkpoint_id: "run1/seed_1 best epoch 3 sha256:abc" };

@@ -61,6 +61,30 @@ export function renderDocket(root, u) {
   else for (const c of codes) ul.append(el("li", String(c), { class: "verbatim" }));
 }
 
+// The safety strip's action and reason codes (section 1): the same received fields as the
+// action card, shown large. Display only: action and reason codes exactly as received.
+export function renderStripAction(root, actionNode, reasonsNode, u) {
+  const signal = Boolean(u && (u.distress_alert === true || SIGNAL_STATIONS.has(u.fsm_state)));
+  root.dataset.signal = String(signal);
+  actionNode.textContent = u && u.action != null ? u.action : NA;
+  reasonsNode.replaceChildren();
+  const codes = u && Array.isArray(u.fsm_reason_codes) ? u.fsm_reason_codes : null;
+  if (!codes) reasonsNode.append(el("li", NA));
+  else if (codes.length === 0) reasonsNode.append(el("li", "none received"));
+  else for (const c of codes) reasonsNode.append(el("li", String(c), { class: "verbatim" }));
+}
+
+// The source's limits (from /status), as received text.
+export function renderLimits(ul, meta) {
+  const key = JSON.stringify(meta ? meta.limits ?? null : "wait");
+  if (ul.dataset.key === key) return;
+  ul.dataset.key = key;
+  ul.replaceChildren();
+  if (!meta) ul.append(el("li", "waiting for the source"));
+  else if (!Array.isArray(meta.limits) || !meta.limits.length) ul.append(el("li", `${NA} (not reported by this source)`));
+  else for (const t of meta.limits) ul.append(el("li", String(t)));
+}
+
 // newest entry first, so a short screen clips the oldest rows, never the newest
 export function renderAudit(tbody, entries) {
   tbody.replaceChildren();

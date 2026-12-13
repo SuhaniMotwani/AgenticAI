@@ -18,8 +18,10 @@ export function drawPlane(canvas, clip, pal, dpr) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
-  const my = FONT + 14;
-  const s = Math.max(40, Math.min(w - 8, h - 2 * my));
+  // every axis label sits OUTSIDE the square, in a margin of its own (top, bottom, left, right),
+  // so no label can cover the point or the trail, and no two labels meet
+  const m = FONT + 20;  // label band 16 px clear of the square (the point's ring is 13 px)
+  const s = Math.max(40, Math.min(w - 2 * m, h - 2 * m));
   const x0 = (w - s) / 2;
   const y0 = (h - s) / 2;
   const X = (v) => x0 + ((v + 1) / 2) * s;
@@ -49,28 +51,27 @@ export function drawPlane(canvas, clip, pal, dpr) {
   ctx.lineWidth = 1.5;
   ctx.strokeRect(x0 + 0.5, y0 + 0.5, s - 1, s - 1);
 
-  // plain-word axis labels
+  // plain-word axis labels, outside the square (top / bottom: arousal; left / right: valence,
+  // written along the side). Each is centred on its own side.
   ctx.font = `${FONT}px ${pal.mono}`;
   ctx.fillStyle = pal.ink;
   ctx.textAlign = "center";
   ctx.textBaseline = "bottom";
-  ctx.fillText("activated", X(0), y0 - 6);
+  ctx.fillText("activated (high arousal)", X(0), y0 - 16);
   ctx.textBaseline = "top";
-  ctx.fillText("calm", X(0), y0 + s + 6);
-  ctx.textBaseline = "bottom";
-  ctx.textAlign = "left";
-  ctx.fillText("negative", x0 + 6, Y(0) - 4);
-  ctx.textAlign = "right";
-  ctx.fillText("positive", x0 + s - 6, Y(0) - 4);
-  ctx.fillStyle = pal.inkSoft;
-  ctx.textBaseline = "top";
-  ctx.fillText("valence", x0 + s - 6, Y(0) + 4);
+  ctx.fillText("calm (low arousal)", X(0), y0 + s + 16);
   ctx.save();
-  ctx.translate(X(0) + 6, y0 + 8);
-  ctx.rotate(Math.PI / 2);
-  ctx.textAlign = "left";
+  ctx.translate(x0 - 16, Y(0));
+  ctx.rotate(-Math.PI / 2);
   ctx.textBaseline = "bottom";
-  ctx.fillText("arousal", 0, 0);
+  ctx.fillText("negative valence", 0, 0);
+  ctx.restore();
+  ctx.save();
+  ctx.translate(x0 + s + 16, Y(0));
+  ctx.rotate(Math.PI / 2);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  ctx.fillText("positive valence", 0, 0);
   ctx.restore();
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
@@ -111,7 +112,8 @@ export function drawPlane(canvas, clip, pal, dpr) {
     ctx.arc(cx, cy, 9, 0, Math.PI * 2);
     ctx.fill();
   } else {
-    // latest window has no value: hollow dashed ring at the last plotted point, and say so
+    // latest window has no value: hollow dashed ring at the last plotted point (the page says
+    // so in words under the plane, never on top of it: format.js planeNote)
     const prev = [...pts].reverse().find((p) => isNum(p.a) && isNum(p.v));
     if (prev) {
       ctx.strokeStyle = pal.ink;
@@ -122,12 +124,5 @@ export function drawPlane(canvas, clip, pal, dpr) {
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    const msg = last ? "no value in the latest window" : "no point yet";
-    ctx.font = `${FONT}px ${pal.mono}`;
-    const tw = ctx.measureText(msg).width;
-    ctx.fillStyle = pal.paperHi;
-    ctx.fillRect(x0 + (s - tw) / 2 - 6, y0 + s - 34, tw + 12, 24);
-    ctx.fillStyle = pal.ink;
-    ctx.fillText(msg, x0 + (s - tw) / 2, y0 + s - 16);
   }
 }

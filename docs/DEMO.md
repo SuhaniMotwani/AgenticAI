@@ -158,34 +158,69 @@ Open `http://127.0.0.1:8765/` for the server's own source, or `http://127.0.0.1:
 - `js/patterns.js` (state marks, shared by ribbon and legend);
 - `js/roll.js` (paper roll);
 - `js/plane.js` (arousal-valence plane);
-- `js/panels.js` (ratchet, action, audit, legend);
+- `js/panels.js` (ratchet, safety strip action, action card, audit, legend, limits);
 - `js/header.js` (clock, stamp, latency);
 - `js/stream.js` (`/events`, retry).
 
 Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
 
-**What the page shows**
-1. **Header.**
-   - Wordmark and call clock (latest `t_s`).
-   - Source stamp: a red double-bordered **SAMPLE DATA** for any sample session or update, otherwise **LIVE ENGINE · `checkpoint_id`**, with a sub-line for the mode.
-   - Connection state.
-   - Latency gauge against the 500 ms budget: last `latency_ms` and the rolling p95 of the last 60 measured updates. Sample data says "not measured".
-2. **Paper roll.** 60 s visible; the paper moves right to left past a fixed pen.
-   - **Borrower lane:**
-     - the voice envelope as ink, from `envelope_peaks` and auto-scaled;
-     - voiced windows shaded;
-     - silence and no-score windows unshaded with a dashed foot;
-     - arousal (solid ink), valence (dashed ink) and `distress_prob` (vermilion, square marks).
-     - A null value is a gap, never a zero.
-   - **Agent lane:** a dotted line, "agent channel: not analysed (not attempted)".
-   - **State ribbon:** `top_state` over time, as patterns with text labels. The legend groups the uncovered states as hatched chips under "no training data".
-3. **Arousal-valence plane.** Valence across (negative to positive), arousal up (calm to activated), the latest point and a fading 20 s trail.
-4. **Safety ratchet.**
-   - NORMAL, CAUTION, DISTRESS_LATCH and HANDOFF as a staircase, with "now" on the received `fsm_state`.
-   - From DISTRESS_LATCH up, the latch badge is closed and the page says "one-way: cannot step back down".
-5. **Action, as received:** `action`, `fsm_state` (from `fsm_previous_state`), `distress_alert`, `confidence`, `safe_branch` with its reasons, and `fsm_reason_codes` verbatim.
-6. **Audit tail:** the last 6 audit entries of the shown clip, newest first.
-7. **Caption** under the roll, built only from received fields, e.g. "Borrower voice: stressed (0.71). Distress risk rising (smoothed 0.52). Safety state: CAUTION. Action: SLOW_EMPATHISE."
+**Layout: one scrolling page (D2b)**
+
+**The sticky bar** stays at the top while scrolling.
+- It shows a red **SAMPLE DATA** tag for sample data, then `fsm_state` and `action` as received.
+- It then shows "distress (uncalibrated)": the received **smoothed** distress, the value sent to the safety layer. When `distress_alert` is true, the state and action are in vermilion.
+- On the right are links to sections 1-7 and "? keys". While the display is paused, a "PAUSED" notice takes the links' place.
+
+**Section 1, "Live call".** This is the first screen, sized to fill the browser window below the bar. With one clip it fits 1366×768 and 1920×1080 with no scrolling. It holds nothing else:
+- **Header.**
+  - Wordmark and call clock (latest `t_s`).
+  - Source stamp: a red double-bordered **SAMPLE DATA** for any sample session or update, otherwise **LIVE ENGINE · `checkpoint_id`**, with a sub-line for the mode. The stamp wraps onto a second line rather than being cut off.
+  - Connection state.
+  - Latency gauge against the 500 ms budget: last `latency_ms` and the rolling p95 of the last 60 measured updates. Sample data says "not measured".
+- **Paper roll.** 60 s visible; the paper moves right to left past a fixed pen. Each lane's title sits in a band **above** the lane, never on the ink. The left scale reads "high" (top) and "low" (bottom); the exact latest values are written after the pen.
+  - **Borrower lane:**
+    - the voice envelope as ink, from `envelope_peaks` and auto-scaled;
+    - voiced windows shaded;
+    - silence and no-score windows unshaded with a dashed foot;
+    - arousal (solid ink), valence (dashed ink) and `distress_prob` (vermilion, square marks).
+    - A null value is a gap, never a zero.
+  - **Agent lane:** a dotted line, titled "agent channel: not analysed (not attempted)".
+  - **State ribbon:** `top_state` over time, as patterns with text labels.
+- **Caption** directly under the roll ("NOW"), built only from received fields, e.g. "Borrower voice: stressed (0.71). Distress risk rising (smoothed 0.52). Safety state: CAUTION. Action: SLOW_EMPATHISE."
+- **The key**, collapsible and closed by default. Its one-line summary says what the marks mean. Open, it shows the trace key and the state legend (uncovered states grouped as hatched chips under "no training data").
+- **One safety strip:**
+  - NORMAL, CAUTION, DISTRESS_LATCH and HANDOFF as a horizontal staircase, with "now" on the received `fsm_state`. From DISTRESS_LATCH up, the latch badge is closed and the page says "one-way: cannot step back down".
+  - Beside the staircase, the received `action` in large type with its `fsm_reason_codes` verbatim.
+
+**Sections below**, each with an id, a numbered heading and a link in the bar:
+2. **Voice map** (`#voice-map`).
+   - The arousal-valence plane, large: valence across (negative to positive), arousal up (calm to activated), the latest point and a fading 20 s trail.
+   - Every axis label is outside the square, clear of the point and the trail. When there is no current point, a line under the plane says why.
+   - The arousal and valence readouts.
+3. **Audit trail** (`#audit-trail`).
+   - The action card, as received: `action`, `fsm_state` (from `fsm_previous_state`), `distress_alert`, `confidence`, `safe_branch` with its reasons, and `fsm_reason_codes` verbatim.
+   - The last 6 audit entries, newest first. Long reason lists wrap.
+4. **Under the hood** (`#under-the-hood`): a placeholder; D3 fills it.
+5. **Same sentence, different voice** (`#same-sentence`): a placeholder; D3 fills it.
+6. **How distress becomes a human handoff** (`#handoff`): a placeholder; D3 fills it.
+7. **Scope and limits** (`#scope`).
+   - The scope statement.
+   - The `/status` `limits` list as received.
+   - The state legend with the three "no training data" states.
+
+**Pair mode** (`&pair=1`, or `--audio-b`):
+- Section 1 shows both borrower lanes, each with its own state ribbon, and one shared agent lane.
+- There is still **one** safety strip. Its "clip a / clip b" switch chooses the clip shown there and in the audit trail.
+- Section 2 shows both planes side by side.
+- The first screen is taller in pair mode, so the page scrolls to reach the strip at 1366×768.
+
+**Keys**
+- **Space:** pause / resume the display. The stream keeps arriving; the page catches up on resume.
+- **R:** restart the session (when the source allows it).
+- **F:** full screen.
+- **1-7:** jump to a section.
+- **?:** help (Esc closes it).
+- Scrolling is smooth only when `prefers-reduced-motion` is not set.
 
 **Rules the page keeps**
 - It never computes `fsm_state` or `action`; it displays them.
@@ -193,13 +228,12 @@ Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
 - Colour is never the only signal: every state has a pattern and a label.
 - The signal colour (vermilion) is reserved for distress and handoff and for the SAMPLE DATA stamp.
 - Text is 16 px or more; key figures are 28 px or more.
-- `prefers-reduced-motion` turns the paper's glide into a jump.
+- `prefers-reduced-motion` turns the paper's glide into a jump and makes scrolling instant.
+- No shadows, rounded corners or animations; the colours are the D2 palette only (a test checks this).
+- Long strings wrap; nothing is cut off with an ellipsis.
 - On a lost connection it shows "disconnected, retrying" and reconnects. The server replays the session from its start, and the page resets on `meta` / `restart`.
-- After `end` it offers "run it again" (POST `/restart`) when the session is restartable.
-- **Screen sizes:**
-  - Laid out for 1920×1080.
-  - At 1366×768 the panels shrink.
-  - A two-clip pair makes the page scroll slightly at 1366×768.
+- After `end` it offers "run it again (R)" (POST `/restart`) when the session is restartable.
+- **Screen sizes:** section 1 fits 1366×768 and 1920×1080 in single-clip mode. This was checked in headless Chrome with those viewport sizes. A real browser window at 1366×768 has less height (tabs, address bar): press F for full screen.
 
 ### Manual checklist (Playwright is not installed, so there is no browser test in the suite)
 Run `python scripts/run_demo.py --source fixture`, open the page in Chrome or Edge with the developer tools console open, and tick:
@@ -216,8 +250,12 @@ Run `python scripts/run_demo.py --source fixture`, open the page in Chrome or Ed
 - [ ] The Action card and the audit tail show exactly the values in the matching `update` events (compare one in the Network tab's EventStream view).
 - [ ] The caption names the top state and its probability, the distress trend, the safety state and the action.
 - [ ] Stop the server for 5 s: the header shows "disconnected, retrying". Restart it: the page reconnects and replays from the start.
-- [ ] At the end: "session ended (43 updates)" and a "run it again" button that replays the call.
-- [ ] `/?source=fixture&pair=1`: two borrower lanes (clip a, clip b) with one shared agent lane; the "clip a / clip b" buttons switch the side panels.
-- [ ] With the OS "reduce motion" setting on, the paper jumps once per update instead of gliding.
-- [ ] Repeat at 1366×768 (the browser's device toolbar). Everything is readable; the pair may scroll slightly.
+- [ ] At the end: "session ended (43 updates)" and a "run it again (R)" button that replays the call.
+- [ ] `/?source=fixture&pair=1`: two borrower lanes (clip a, clip b), each with a ribbon, one shared agent lane, ONE safety strip; the "clip a / clip b" buttons switch the strip and the audit trail; section 2 shows two planes.
+- [ ] The sticky bar stays visible while scrolling and always matches the safety strip (state, action) and the caption (smoothed distress).
+- [ ] Keys: Space freezes the display (the clock stops) and resumes it; R restarts; F full screen; 1-7 jump to the sections; ? opens the help and Esc closes it.
+- [ ] The key under the roll is closed at first; opening it shows the trace key and the legend, and section 1 still fits.
+- [ ] Lane titles sit above their lanes; the scale reads "high" / "low"; the plane's labels are outside the square.
+- [ ] With the OS "reduce motion" setting on, the paper jumps once per update instead of gliding, and the section jumps are instant.
+- [ ] Repeat at 1366×768 (the browser's device toolbar). Section 1 fits with no scrolling (one clip); no text is cut off in any section; the pair scrolls to reach the strip.
 - [ ] Projector check: readable from the back of the room; the meaning does not depend on colour (labels and patterns).

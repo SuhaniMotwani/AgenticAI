@@ -135,6 +135,25 @@ export function sourceStamp(meta, u) {
   return { kind: "live", text: `LIVE ENGINE · ${ckpt || NA}`, sub };
 }
 
+// The sticky status bar: the received safety state and action verbatim, and the received
+// smoothed distress (the value sent to the safety layer; uncalibrated). Nothing is derived:
+// `signal` is the received distress_alert flag.
+export function statusParts(u) {
+  return {
+    state: u && u.fsm_state != null ? String(u.fsm_state) : NA,
+    action: u && u.action != null ? String(u.action) : NA,
+    distress: fmt(smoothedDistress(u)),
+    signal: Boolean(u && u.distress_alert === true),
+  };
+}
+
+// The line under a voice-map plane: why there is no current point (empty when there is one).
+export function planeNote(u) {
+  if (!u) return "no point yet";
+  if (!isNum(u.arousal) || !isNum(u.valence)) return "no value in the latest window";
+  return "";
+}
+
 export function latencyText(lastMs, sample) {
   if (isNum(lastMs)) return fmtMs(lastMs);
   return sample ? `${NA} (sample: not measured)` : NA;

@@ -10,10 +10,12 @@ export const VISIBLE_S = 60;
 const LEFT = 70;      // left gutter: scale labels
 const RIGHT = 168;    // right gutter after the pen: trace end labels
 const AXIS_H = 32;    // time axis at the bottom
-const AGENT_H = 40;
-const RIBBON_H = 40;
+const AGENT_H = 34;
+const RIBBON_H = 36;
 const PAD = 12;       // inner padding of the borrower lane (traces never touch its rules)
 const FONT = 16;      // px; every canvas text is at least 16 px
+const TITLE_H = FONT + 8;  // a lane's title sits in this band ABOVE the lane, never on the ink
+const GAP = 6;
 
 function font(pal, size = FONT, weight = "") {
   return `${weight ? weight + " " : ""}${size}px ${pal.mono}`;
@@ -30,6 +32,11 @@ function textBox(ctx, pal, text, x, y, { ink = pal.ink, bg = pal.paperHi, align 
   ctx.textBaseline = "alphabetic";
   ctx.fillText(text, bx + 4, y + 2);
   return w + 8;
+}
+
+// a lane's title, in the band just above the lane (never inside it, so never over the ink)
+function laneTitle(ctx, pal, text, x0, laneTop) {
+  textBox(ctx, pal, text, x0, laneTop - 6, { ink: pal.ink, bg: pal.paperHi });
 }
 
 function sizeCanvas(canvas, dpr) {
@@ -255,29 +262,19 @@ function drawBorrowerLane(ctx, pal, clip, X, x0, xPen, top, h, title) {
   ctx.lineWidth = 1;
   ctx.strokeRect(x0 + 0.5, top + 0.5, xPen - x0, h);
 
-  // scales in the left gutter: arousal / valence -1..+1 (ink), distress p 0..1 (signal)
+  // a plain scale in the left gutter: every trace runs from low (bottom) to high (top);
+  // the exact latest values are written after the pen
   ctx.font = font(pal);
-  ctx.textBaseline = "middle";
+  ctx.fillStyle = pal.inkSoft;
   ctx.textAlign = "right";
-  const ticks = h >= 150 ? [[1, "1", "+1"], [0, ".5", "0"], [-1, "0", "−1"]] : [[1, "1", "+1"], [-1, "0", "−1"]];
-  for (const [v, p, txt] of ticks) {
-    const y = Math.min(Math.max(traceY(v, top, h), top + 9), top + h - 9);
-    if (h >= 150) {
-      ctx.fillStyle = pal.ink;
-      ctx.fillText(txt, x0 - 8, y - 9);
-      ctx.fillStyle = pal.signal;
-      ctx.fillText(`p ${p}`, x0 - 8, y + 9);
-    } else {  // short lane: both scales on one line
-      ctx.fillStyle = pal.ink;
-      ctx.fillText(txt, x0 - 36, y);
-      ctx.fillStyle = pal.signal;
-      ctx.fillText(`p${p}`, x0 - 6, y);
-    }
-  }
+  ctx.textBaseline = "top";
+  ctx.fillText("high", x0 - 8, top + 2);
+  ctx.textBaseline = "bottom";
+  ctx.fillText("low", x0 - 8, top + h - 2);
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
 
-  textBox(ctx, pal, title, x0 + 6, top + FONT + 6, { size: FONT });
+  laneTitle(ctx, pal, title, x0, top);
 
   // trace end labels (latest received values) after the pen
   const u = clip && clip.last;
@@ -303,7 +300,7 @@ function drawAgentLane(ctx, pal, x0, xPen, top, h, label) {
   ctx.setLineDash([]);
   ctx.lineWidth = 1;
   ctx.strokeRect(x0 + 0.5, top + 0.5, xPen - x0, h);
-  textBox(ctx, pal, label, x0 + 6, mid + 6);
+  laneTitle(ctx, pal, label, x0, top);
   ctx.font = font(pal);
   ctx.fillStyle = pal.inkSoft;
   ctx.textBaseline = "middle";
@@ -397,29 +394,33 @@ export function drawRoll(canvas, store, view) {
   drawGrid(ctx, pal, X, x0, xPen, 0, plotBottom, now);
   const pair = ids.length > 1;
   const compact = pair || plotBottom < 300;   // short screens and the two-clip pair
-  const agentH = compact ? 28 : AGENT_H;
+  const agentH = compact ? 26 : AGENT_H;
   const ribbonH = compact ? 30 : RIBBON_H;
-  // one clip: borrower lane, agent lane, ribbon. A pair: per clip a borrower lane and a ribbon,
-  // then one agent lane for both (neither agent channel is analysed).
-  const tracksBottom = pair ? plotBottom - agentH - 8 : plotBottom;
+  // one clip: [title] borrower lane, [title] agent lane, ribbon. A pair: per clip [title]
+  // borrower lane and ribbon, then one [title] agent lane for both (neither agent channel is
+  // analysed). Every title has its own band above its lane.
+  const agentBlock = TITLE_H + agentH;
+  const tracksBottom = pair ? plotBottom - agentBlock - GAP : plotBottom;
   const trackH = tracksBottom / ids.length;
   ids.forEach((id, i) => {
     const clip = id === null ? null : store.clips.get(id);
-    const top = i * trackH + 6;
-    const laneH = Math.max(40, trackH - ribbonH - 12 - (pair ? 6 : agentH + 6));
+    const top = i * trackH + TITLE_H;
+    const below = GAP + ribbonH + GAP + (pair ? GAP : agentBlock + GAP);
+    const laneH = Math.max(40, trackH - TITLE_H - below);
     let title = pair ? `borrower, clip ${id}` : "borrower channel";
     if (clip && clip.sentenceId) title += `, sentence id ${clip.sentenceId}`;
-    if (pair && id === view.selected) title += " (in side panels)";
+    if (pair && id === view.selected) title += " (shown in the safety strip)";
     drawBorrowerLane(ctx, pal, clip, X, x0, xPen, top, laneH, title);
-    let y = top + laneH + 6;
+    let y = top + laneH + GAP;
     if (!pair) {
-      drawAgentLane(ctx, pal, x0, xPen, y, agentH, "agent channel: not analysed (not attempted)");
-      y += agentH + 6;
+      drawAgentLane(ctx, pal, x0, xPen, y + TITLE_H, agentH, "agent channel: not analysed (not attempted)");
+      y += agentBlock + GAP;
     }
     drawRibbon(ctx, pal, clip, X, x0, xPen, y, ribbonH);
   });
   if (pair) {
-    drawAgentLane(ctx, pal, x0, xPen, tracksBottom, agentH, "agent channel, both clips: not analysed (not attempted)");
+    drawAgentLane(ctx, pal, x0, xPen, tracksBottom + GAP + TITLE_H, agentH,
+      "agent channel, both clips: not analysed (not attempted)");
   }
   drawPen(ctx, pal, xPen, 0, plotBottom);
   drawAxis(ctx, pal, X, x0, xPen, plotBottom, now);

@@ -10,69 +10,141 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<header class="strip">
-  <div class="wordmark">
-    <h1>VAANI-Safe</h1>
-    <span class="sub">the call room: voice only, no words</span>
-  </div>
-  <div class="clock">
-    <span class="label">call clock</span>
-    <span id="clock" class="figure" aria-live="off">--:--</span>
-  </div>
-  <div class="stamp-wrap">
-    <div id="stamp" class="stamp" data-kind="wait">source: waiting</div>
-    <span id="stamp-sub" class="stamp-sub"></span>
-  </div>
-  <div id="conn" class="conn" data-state="connecting" role="status">connecting</div>
-  <div class="latency">
-    <span class="label">latency per update, budget 500 ms</span>
-    <div class="gauge" id="gauge" aria-hidden="true"></div>
-    <div class="lat-figs">
-      <span>last <span id="lat-last" class="figure">n/a</span></span>
-      <span id="lat-p95">rolling p95: n/a</span>
-    </div>
-  </div>
-</header>
+<!-- the slim sticky bar: always visible while scrolling (status as received, and the sections) -->
+<div id="topbar" class="topbar">
+  <p id="statusline" class="statusline" aria-live="polite" data-signal="false">
+    <span id="sb-sample" class="sb-sample" hidden>SAMPLE DATA</span>
+    <span class="sb-item"><span class="sb-k">safety</span><b id="sb-state">n/a</b></span>
+    <span class="sb-item"><span class="sb-k">action</span><b id="sb-action">n/a</b></span>
+    <span class="sb-item" title="smoothed distress probability sent to the safety layer; not calibrated"><span class="sb-k">distress (uncalibrated)</span><b id="sb-distress">n/a</b></span>
+    <span id="sb-paused" class="sb-paused" hidden>PAUSED: display frozen, the call continues (Space)</span>
+  </p>
+  <nav class="sections-nav" aria-label="sections">
+    <a href="#live-call"><span class="num">1</span>live</a>
+    <a href="#voice-map"><span class="num">2</span>voice map</a>
+    <a href="#audit-trail"><span class="num">3</span>audit</a>
+    <a href="#under-the-hood"><span class="num">4</span>machine</a>
+    <a href="#same-sentence"><span class="num">5</span>pair</a>
+    <a href="#handoff"><span class="num">6</span>handoff</a>
+    <a href="#scope"><span class="num">7</span>limits</a>
+    <button id="help-btn" type="button" aria-controls="help" aria-expanded="false">? keys</button>
+  </nav>
+</div>
 
-<main class="room">
-  <section class="panel roll-panel" aria-labelledby="roll-title">
-    <div class="panel-head">
-      <h2 id="roll-title"><span class="num">1</span>Paper roll</h2>
-      <p id="warmup" class="note"></p>
-      <div id="session-end" class="session-end"></div>
+<main>
+<!-- ============================================================ 1. the first screen -->
+<section id="live-call" class="screen-one" data-section="1" aria-labelledby="live-title">
+  <header class="strip">
+    <div class="wordmark">
+      <h1>VAANI-Safe</h1>
+      <span class="sub">the call room: voice only, no words</span>
     </div>
-    <div class="roll-wrap">
-      <canvas id="roll" role="img" aria-label="Paper roll: borrower voice envelope with arousal, valence and distress traces, agent channel (not analysed) and the state ribbon"></canvas>
+    <div class="clock">
+      <span class="label">call clock</span>
+      <span id="clock" class="figure" aria-live="off">--:--</span>
     </div>
+    <div class="stamp-wrap">
+      <div id="stamp" class="stamp" data-kind="wait">source: waiting</div>
+      <span id="stamp-sub" class="stamp-sub"></span>
+    </div>
+    <div id="conn" class="conn" data-state="connecting" role="status">connecting</div>
+    <div class="latency">
+      <span class="label">latency per update, budget 500 ms</span>
+      <div class="gauge" id="gauge" aria-hidden="true"></div>
+      <div class="lat-figs">
+        <span>last <span id="lat-last" class="figure">n/a</span></span>
+        <span id="lat-p95">rolling p95: n/a</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="live-head">
+    <h2 id="live-title"><span class="num">1</span>Live call</h2>
+    <p id="warmup" class="note"></p>
+    <div id="session-end" class="session-end"></div>
+  </div>
+  <div class="roll-wrap">
+    <canvas id="roll" role="img" aria-label="Paper roll: borrower voice envelope with arousal, valence and distress traces, agent channel (not analysed) and the state ribbon"></canvas>
+  </div>
+  <p id="caption" class="caption" aria-live="polite"><span class="lead">NOW</span><span id="caption-text">Waiting for the first update from the source.</span></p>
+  <details id="key" class="key">
+    <summary>key: shaded = voiced; solid line = arousal; dashed = valence; vermilion squares = distress; ribbon = top state (hatched = no training data)</summary>
     <div class="keys">
       <p class="trace-key" aria-label="trace key">
         <span><i class="k-voiced" aria-hidden="true"></i>voiced (shaded)</span>
         <span><svg viewBox="0 0 34 12" aria-hidden="true"><line x1="0" y1="6" x2="34" y2="6" class="k-arousal"/></svg>arousal</span>
         <span><svg viewBox="0 0 34 12" aria-hidden="true"><line x1="0" y1="6" x2="34" y2="6" class="k-valence"/></svg>valence</span>
         <span><svg viewBox="0 0 34 12" aria-hidden="true"><line x1="0" y1="6" x2="34" y2="6" class="k-distress"/><rect x="14" y="3" width="6" height="6" class="k-distress-mark"/></svg>distress p</span>
+        <span>scale: high at the top of the lane, low at the bottom</span>
       </p>
       <div id="legend" class="legend" aria-label="state ribbon legend"></div>
     </div>
-    <p id="caption" class="caption" aria-live="polite"><span class="lead">NOW</span><span id="caption-text">Waiting for the first update from the source.</span></p>
-  </section>
+  </details>
 
-  <aside class="panel plane-panel" aria-labelledby="plane-title">
-    <div class="panel-head">
-      <h2 id="plane-title"><span class="num">2</span>Arousal and valence</h2>
-      <div id="clip-switch" class="clip-switch" role="group" aria-label="clip shown in the side panels"></div>
+  <!-- ONE safety strip (in a pair: the clip chosen with the switch) -->
+  <div class="safety-strip" aria-labelledby="strip-title">
+    <div class="strip-head">
+      <h3 id="strip-title">Safety, as received<span id="strip-clip" class="strip-clip"></span></h3>
+      <div id="clip-switch" class="clip-switch" role="group" aria-label="clip shown in the safety strip, voice map details and audit trail"></div>
     </div>
-    <div class="plane-wrap">
-      <canvas id="plane" role="img" aria-label="Arousal against valence, the current point and a 20 second trail"></canvas>
+    <div class="strip-body">
+      <div class="ratchet">
+        <ol id="ratchet" class="stairs" data-latched="false" aria-label="Safety ratchet stations, lowest to highest">
+          <li class="station" data-station="NORMAL" style="--step: 0"><span class="now">now</span><span class="block"><span class="name">NORMAL</span></span></li>
+          <li class="station" data-station="CAUTION" style="--step: 1"><span class="now">now</span><span class="block"><span class="name">CAUTION</span></span></li>
+          <li class="station" data-station="DISTRESS_LATCH" style="--step: 2"><span class="now">now</span><span class="block">
+            <svg class="latch" viewBox="0 0 24 30" aria-hidden="true">
+              <path class="shackle-closed" d="M6 14 V9 a6 6 0 0 1 12 0 V14"/>
+              <path class="shackle-open" d="M6 14 V4 a6 6 0 0 1 12 0 V8"/>
+              <rect class="lock-body" x="2.5" y="14" width="19" height="14"/>
+            </svg>
+            <span class="name">DISTRESS_<wbr>LATCH</span></span></li>
+          <li class="station" data-station="HANDOFF" style="--step: 3"><span class="now">now</span><span class="block"><span class="name">HANDOFF</span></span></li>
+        </ol>
+        <p id="latch-note" class="latch-note" data-latched="false"></p>
+      </div>
+      <div id="strip-action" class="strip-action" data-signal="false">
+        <span class="label">action</span>
+        <div id="s-action" class="action">n/a</div>
+        <span class="label">reason codes, verbatim</span>
+        <ul id="s-reasons" class="reasons"><li>n/a</li></ul>
+      </div>
     </div>
-    <p class="readout">
-      <span>arousal<span id="ro-arousal" class="figure">n/a</span></span>
-      <span>valence<span id="ro-valence" class="figure">n/a</span></span>
-    </p>
-  </aside>
+  </div>
+</section>
 
-  <div class="lower">
-    <section class="panel docket-panel" aria-labelledby="docket-title">
-      <div class="panel-head"><h2 id="docket-title"><span class="num">4</span>Action, as received</h2></div>
+<!-- ============================================================ 2. voice map -->
+<section id="voice-map" class="sec" data-section="2" aria-labelledby="voice-title">
+  <h2 id="voice-title"><span class="num">2</span>Voice map</h2>
+  <p class="sec-note">Arousal (up: activated, down: calm) against valence (left: negative, right: positive). The latest point and a 20 s trail, as received.</p>
+  <div id="planes" class="planes" data-n="1">
+    <figure class="plane-fig">
+      <figcaption id="plane-cap-1" class="plane-cap">borrower</figcaption>
+      <div class="plane-wrap"><canvas id="plane-1" role="img" aria-label="Arousal against valence, the current point and a 20 second trail"></canvas></div>
+      <p id="plane-note-1" class="plane-note"></p>
+      <p class="readout">
+        <span>arousal<span id="ro-arousal-1" class="figure">n/a</span></span>
+        <span>valence<span id="ro-valence-1" class="figure">n/a</span></span>
+      </p>
+    </figure>
+    <figure class="plane-fig" id="plane-fig-2" hidden>
+      <figcaption id="plane-cap-2" class="plane-cap"></figcaption>
+      <div class="plane-wrap"><canvas id="plane-2" role="img" aria-label="Second clip: arousal against valence, the current point and a 20 second trail"></canvas></div>
+      <p id="plane-note-2" class="plane-note"></p>
+      <p class="readout">
+        <span>arousal<span id="ro-arousal-2" class="figure">n/a</span></span>
+        <span>valence<span id="ro-valence-2" class="figure">n/a</span></span>
+      </p>
+    </figure>
+  </div>
+</section>
+
+<!-- ============================================================ 3. audit trail -->
+<section id="audit-trail" class="sec" data-section="3" aria-labelledby="audit-title">
+  <h2 id="audit-title"><span class="num">3</span>Audit trail<span id="audit-clip" class="sec-clip"></span></h2>
+  <div class="audit-grid">
+    <div class="docket-panel">
+      <h3>Action card, as received</h3>
       <div id="docket" class="docket" data-signal="false">
         <div id="d-action" class="action">n/a</div>
         <dl>
@@ -83,33 +155,63 @@
           <dt>reason codes</dt><dd><ul id="d-reasons"><li>n/a</li></ul></dd>
         </dl>
       </div>
-    </section>
-    <section class="panel audit-panel" aria-labelledby="audit-title">
-      <div class="panel-head"><h2 id="audit-title"><span class="num">5</span>Audit tail, last 6 entries</h2><span class="label">newest first</span></div>
+    </div>
+    <div class="audit-panel">
+      <h3>Audit tail, last 6 entries <span class="label">newest first</span></h3>
       <table class="audit">
         <thead><tr><th>seq</th><th>t (s)</th><th>state</th><th>action</th><th>conf</th><th>reason codes</th></tr></thead>
         <tbody id="audit"><tr class="empty"><td colspan="6">no audit entries yet</td></tr></tbody>
       </table>
-    </section>
+    </div>
   </div>
+</section>
 
-  <section class="panel ratchet-panel" aria-labelledby="ratchet-title">
-    <div class="panel-head"><h2 id="ratchet-title"><span class="num">3</span>Safety ratchet</h2></div>
-    <ol id="ratchet" class="stairs" data-latched="false" aria-label="Safety ratchet stations, lowest to highest">
-      <li class="station" data-station="NORMAL" style="--step: 0"><span class="now">now</span><span class="block"><span class="name">NORMAL</span></span></li>
-      <li class="station" data-station="CAUTION" style="--step: 1"><span class="now">now</span><span class="block"><span class="name">CAUTION</span></span></li>
-      <li class="station" data-station="DISTRESS_LATCH" style="--step: 2"><span class="now">now</span><span class="block">
-        <svg class="latch" viewBox="0 0 24 30" aria-hidden="true">
-          <path class="shackle-closed" d="M6 14 V9 a6 6 0 0 1 12 0 V14"/>
-          <path class="shackle-open" d="M6 14 V4 a6 6 0 0 1 12 0 V8"/>
-          <rect class="lock-body" x="2.5" y="14" width="19" height="14"/>
-        </svg>
-        <span class="name">DISTRESS_<wbr>LATCH</span></span></li>
-      <li class="station" data-station="HANDOFF" style="--step: 3"><span class="now">now</span><span class="block"><span class="name">HANDOFF</span></span></li>
-    </ol>
-    <p id="latch-note" class="latch-note" data-latched="false"></p>
-  </section>
+<!-- ============================================================ 4-6. placeholders (D3) -->
+<section id="under-the-hood" class="sec placeholder" data-section="4" aria-labelledby="hood-title">
+  <h2 id="hood-title"><span class="num">4</span>Under the hood</h2>
+  <p class="todo">Reserved for the machine room (task D3): the engine's per-stage timings and top feature deviations, shown only when the source reports them. Nothing is shown here yet.</p>
+</section>
+
+<section id="same-sentence" class="sec placeholder" data-section="5" aria-labelledby="pair-title">
+  <h2 id="pair-title"><span class="num">5</span>Same sentence, different voice</h2>
+  <p class="todo">Reserved for the matched-text pair (task D3). Until then, a pair session (two clips) already shows both borrower lanes in section 1 and both voice maps in section 2.</p>
+</section>
+
+<section id="handoff" class="sec placeholder" data-section="6" aria-labelledby="handoff-title">
+  <h2 id="handoff-title"><span class="num">6</span>How distress becomes a human handoff</h2>
+  <p class="todo">Reserved for the ethics panel (task D3). The safety strip in section 1 already shows the stations and the one-way latch exactly as the safety layer reports them.</p>
+</section>
+
+<!-- ============================================================ 7. scope and limits -->
+<section id="scope" class="sec" data-section="7" aria-labelledby="scope-title">
+  <h2 id="scope-title"><span class="num">7</span>Scope and limits</h2>
+  <div class="scope-grid">
+    <div>
+      <h3>Scope</h3>
+      <p class="scope-chip">Problem 1 only: how the borrower sounds, never what is said. Voice only: no transcript, no words used or shown.</p>
+      <h3>Limits, as reported by the source</h3>
+      <ul id="limits" class="limits"><li>waiting for the source</li></ul>
+    </div>
+    <div>
+      <h3>States on the ribbon</h3>
+      <div id="legend-scope" class="legend legend-wide" aria-label="states and their marks"></div>
+      <p class="scope-note">States under "no training data" still get a probability from the model head, but it is not learned from examples of them.</p>
+    </div>
+  </div>
+</section>
 </main>
+
+<div id="help" class="help" role="dialog" aria-modal="false" aria-labelledby="help-title" hidden>
+  <h3 id="help-title">Keys</h3>
+  <dl>
+    <dt>Space</dt><dd>pause / resume the display (the call and the stream continue)</dd>
+    <dt>R</dt><dd>restart the session (when the source allows it)</dd>
+    <dt>F</dt><dd>full screen on / off</dd>
+    <dt>1 to 7</dt><dd>jump to that section</dd>
+    <dt>?</dt><dd>this help (Esc closes it)</dd>
+  </dl>
+  <button id="help-close" type="button">close</button>
+</div>
 
 <p id="page-error" class="page-error" role="alert" hidden></p>
 </body>
