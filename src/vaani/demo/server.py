@@ -11,6 +11,14 @@ Routes:
                       when the file is absent
     GET  /scope       demo/scope.json (human-edited scope list) as written; {"items": null} when absent
     POST /restart     start the session again (new engine instances; not for --live)
+    GET  /guidance    demo/agent_guidance.json (checked) and the safety layer's action set per state
+    GET  /live/info   browser input limits, or {"available": false} without --browser-input
+    POST /live/start, /live/chunk, /live/stop, /live/upload
+                      --browser-input only: the page's microphone (16 kHz mono int16 chunks) or a
+                      WAV upload, fed to the real engine in memory (browser_input.py). Refused
+                      unless Host and Origin are this server and the X-Vaani-Token header carries
+                      the per-run token embedded in the served page. ``?source=browser`` on
+                      /events and /status follows that session.
 
 ``?source=fixture`` on /events, /status and /restart selects a SAMPLE DATA fixture session
 instead of the server's own session (``&pair=1`` for the two-clip fixture), whatever --source
@@ -41,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import hmac
 import json
 import re
 import socket
@@ -72,7 +81,7 @@ Producer = Callable[[Emit, Callable[[], bool]], None]
 class SessionInfo:
     """What /status reports about the session (no paths, no audio, no words)."""
 
-    mode: str  # "engine" | "replay" | "fixture"
+    mode: str  # "engine" | "replay" | "fixture" | "error" | "idle" (browser input not started)
     banner: str | None
     clips: list[dict[str, Any]] = field(default_factory=list)  # [{"clip", "sentence_id", "checkpoint_id"}]
     live: bool = False
@@ -92,6 +101,8 @@ class Session:
         # --source engine (not --live) sets this: builds an engine session on other audio files with
         # the checkpoint already loaded (for "engine" scenes). None for every other session.
         self.engine_factory: Callable[[Sequence[Path], bool], Session] | None = None
+        # --browser-input sets this: the browser microphone / WAV upload hub (browser_input.BrowserInput)
+        self.browser_input: Any = None
         self._producer = producer
         self._recorder_factory = recorder_factory
         self._cond = threading.Condition()
@@ -267,7 +278,41 @@ def read_scenes(path: Path) -> tuple[str, list[Scene]]:
     return root, scenes
 
 
+# ============================================================================ agent guidance
+SAFE_BRANCH_KEY = "SAFE_BRANCH"  # not an action: the update's safe_branch flag
+
+
+def allowed_actions_by_state() -> dict[str, list[str]]:
+    """The safety layer's own action set per state (safety/actions.py ACTIONS_BY_STATE), by name."""
+    from vaani.safety.actions import ACTIONS_BY_STATE
+
+    return {state.name: [a.value for a in enum] for state, enum in ACTIONS_BY_STATE.items()}
+
+
+def guidance_keys() -> frozenset[str]:
+    """Every action of the code's action sets, plus the safe-branch line."""
+    return frozenset(a for acts in allowed_actions_by_state().values() for a in acts) | {SAFE_BRANCH_KEY}
+
+
+def read_guidance(path: Path) -> dict[str, str]:
+    """demo/agent_guidance.json, checked: exactly one non-empty line per key of :func:`guidance_keys`."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise A.DemoError(f"demo/agent_guidance.json is missing or not valid JSON ({type(exc).__name__})") from exc
+    if not isinstance(data, dict) or set(data) != guidance_keys():
+        raise A.DemoError(f"demo/agent_guidance.json must have exactly the keys {sorted(guidance_keys())}")
+    if not all(isinstance(v, str) and v.strip() for v in data.values()):
+        raise A.DemoError("demo/agent_guidance.json: every line must be a non-empty string")
+    return data
+
+
 # ============================================================================ HTTP
+LIVE_PATHS = ("/live/start", "/live/chunk", "/live/stop", "/live/upload")
+TOKEN_HEADER = "X-Vaani-Token"
+TOKEN_META = b'<meta name="vaani-live" content="">'
+_LIVE_HTTP = {"busy": 409, "limit": 409, "not_running": 409, "bad_chunk": 400, "bad_wav": 415}
+
 _PLACEHOLDER ="""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>VAANI-Safe demo</title>
 <style>body{font:14px system-ui,sans-serif;margin:2em;max-width:60em}#banner{font-weight:bold;color:#a00}
 pre{background:#f4f4f4;padding:.5em;white-space:pre-wrap}</style></head><body>
@@ -292,13 +337,18 @@ class DemoServer(ThreadingHTTPServer):
     allow_reuse_address = False  # a busy port must be reported, not shared
 
     def __init__(self, port: int, session: Session, web_dir: Path, scenes_path: Path, host: str = HOST,
-                 fixture_factory: Callable[[bool], Session] | None = None, scope_path: Path | None = None) -> None:
+                 fixture_factory: Callable[[bool], Session] | None = None, scope_path: Path | None = None,
+                 browser: Any = None, guidance_path: Path | None = None) -> None:
         if host != HOST:
             raise ValueError(f"the demo server binds to {HOST} only")
         self.session = session
         self.web_dir = Path(web_dir).resolve()
         self.scenes_path = Path(scenes_path)
         self.scope_path = Path(scope_path) if scope_path is not None else self.scenes_path.with_name("scope.json")
+        # demo/agent_guidance.json (beside demo/web/ unless given)
+        self.guidance_path = Path(guidance_path) if guidance_path is not None else \
+            self.web_dir.parent / "agent_guidance.json"
+        self.browser = browser  # browser_input.BrowserInput or None (then every /live/ route is refused)
         self._fixture_factory = fixture_factory
         self.realtime = True  # pacing of replay scenes (main() sets it from --realtime)
         self._fixtures: dict[bool, Session] = {}
@@ -407,6 +457,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return self.server.scene_session(scene), None
             except A.DemoError as exc:
                 return None, str(exc)
+        if q.get("source", [""])[-1] == "browser":
+            hub = self.server.browser
+            return (hub.current(), None) if hub is not None else (None, "browser input is not enabled on this server")
         if q.get("source", [""])[-1] != "fixture":
             return self.server.session, None
         sess = self.server.fixture_session(q.get("pair", [""])[-1] in ("1", "true"))
@@ -423,10 +476,19 @@ class _Handler(BaseHTTPRequestHandler):
             return self._scenes()
         if path == "/scope":
             return self._scope()
+        if path == "/guidance":
+            return self._guidance()
+        if path == "/live/info":
+            hub = self.server.browser
+            return self._json(200, hub.info() if hub is not None else
+                              {"available": False, "why": "browser input is not enabled on this server"})
         return self._static(path)
 
     def do_POST(self) -> None:  # noqa: N802
-        if urlsplit(self.path).path != "/restart":
+        path = urlsplit(self.path).path
+        if path in LIVE_PATHS:
+            return self._live_post(path)
+        if path != "/restart":
             return self._json(404, {"error": "not found"})
         session, why = self._session()
         if session is None:
@@ -458,6 +520,65 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(500, {"error": "demo/scope.json is not valid JSON", "items": None})
         return self._json(200, data)
 
+    def _guidance(self) -> None:
+        """demo/agent_guidance.json as written, with the safety layer's own action set per state
+        (the page shows a line only for an action that set allows in the received state)."""
+        try:
+            lines = read_guidance(self.server.guidance_path)
+        except A.DemoError as exc:
+            return self._json(500, {"error": str(exc), "guidance": None, "allowed": None})
+        return self._json(200, {"guidance": lines, "allowed": allowed_actions_by_state()})
+
+    # ---- browser input (microphone chunks, WAV upload): same origin + the page's per-run token
+    def _trusted(self, token: str) -> bool:
+        port = self.server.server_address[1]
+        if self.headers.get("Host") != f"{HOST}:{port}" or self.headers.get("Origin") != f"http://{HOST}:{port}":
+            return False
+        if self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+            return False
+        return hmac.compare_digest(self.headers.get(TOKEN_HEADER, "").encode("utf-8"), token.encode("utf-8"))
+
+    def _live_post(self, path: str) -> None:
+        from vaani.demo import browser_input as B
+
+        hub = self.server.browser
+        if hub is None:
+            self.close_connection = True
+            return self._json(404, {"error": "browser input is not enabled on this server", "code": "off"})
+        if not self._trusted(hub.token):
+            self.close_connection = True
+            return self._json(403, {"error": "refused", "code": "refused"})
+        limit = {"/live/chunk": B.max_chunk_bytes(hub.sample_rate), "/live/upload": B.MAX_UPLOAD_BYTES}.get(
+            path, B.MAX_CONTROL_BYTES)
+        try:
+            n = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            n = -1
+        if n < 0 or n > limit:
+            self.close_connection = True  # the body is not read
+            msg = "the file is larger than 20 MB" if path == "/live/upload" and n > limit else \
+                f"a chunk may hold at most {B.MAX_CHUNK_S:g} s of audio" if path == "/live/chunk" and n > limit else \
+                "the request needs a valid Content-Length"
+            return self._json(411 if n < 0 else 413, {"error": msg, "code": "too_large" if n >= 0 else "refused"})
+        body = self.rfile.read(n) if n else b""
+        try:
+            if path == "/live/chunk":
+                hub.push(body)
+                return self._json(200, {"ok": True})
+            if path == "/live/start":
+                hub.start_mic()
+                return self._json(200, {"started": True})
+            if path == "/live/upload":
+                _, channels = hub.upload(body)
+                return self._json(200, {"started": True, "channels": channels})
+            return self._json(200, {"stopped": hub.stop()})
+        except B.BrowserInputError as exc:
+            return self._json(_LIVE_HTTP.get(exc.code, 400), {"error": str(exc), "code": exc.code})
+        except A.DemoError as exc:  # the engine refused to start (a config problem): one plain line
+            return self._json(500, {"error": page_message(str(exc), []), "code": "engine"})
+        finally:
+            del body  # the request's audio is not kept by the handler
+
     def _static(self, path: str) -> None:
         root = self.server.web_dir
         rel = unquote(path).lstrip("/") or "index.html"
@@ -466,7 +587,11 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": "not found"})
         if target.is_file():
             ctype = _TYPES.get(target.suffix.lower(), "application/octet-stream")
-            return self._send(200, target.read_bytes(), ctype)
+            body = target.read_bytes()
+            if rel == "index.html" and self.server.browser is not None:  # the per-run token, in the page only
+                body = body.replace(TOKEN_META, f'<meta name="vaani-live" content="{self.server.browser.token}">'
+                                    .encode("ascii"), 1)
+            return self._send(200, body, ctype)
         if rel == "index.html":
             return self._send(200, _PLACEHOLDER.encode("utf-8"), _TYPES[".html"])
         return self._json(404, {"error": "not found"})
@@ -527,11 +652,12 @@ def next_free_port(port: int, tries: int = PORT_SCAN) -> int | None:
 
 def make_server(port: int, session: Session, web_dir: Path, scenes_path: Path,
                 fixture_factory: Callable[[bool], Session] | None = None,
-                scope_path: Path | None = None) -> DemoServer:
+                scope_path: Path | None = None, browser: Any = None) -> DemoServer:
     """Bind on 127.0.0.1:port, or raise DemoError naming the next free port. ``scope_path``
-    defaults to scope.json beside the scenes file."""
+    defaults to scope.json beside the scenes file; ``browser`` is the --browser-input hub."""
     try:
-        return DemoServer(port, session, web_dir, scenes_path, fixture_factory=fixture_factory, scope_path=scope_path)
+        return DemoServer(port, session, web_dir, scenes_path, fixture_factory=fixture_factory, scope_path=scope_path,
+                          browser=browser)
     except OSError as exc:
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", -1), errno.EACCES) or "in use" in str(exc):
             nxt = next_free_port(port)
@@ -556,10 +682,13 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     ap.add_argument("--diagnostics", action=argparse.BooleanOptionalAction, default=True,
                     help="engine: per-stage timings, baseline warm-up and top deviations on every update "
                          "(measurement only; default on)")
-    ap.add_argument("--model-input", choices=A.MODEL_INPUTS, default=A.MODEL_INPUT_CALL,
-                    help="engine, DIAGNOSTIC: 'population' holds the model's eGeMAPS input on TRAIN population "
-                         "statistics (as in training; reasons compared with typical speakers). Default 'call_baseline' "
-                         "(unchanged)")
+    ap.add_argument("--model-input", choices=A.MODEL_INPUTS, default=A.MODEL_INPUT_POPULATION,
+                    help="engine: 'population' (the demo default) holds the model's eGeMAPS input on TRAIN population "
+                         "statistics (as in training; reasons compared with typical speakers); the live thresholds "
+                         "were set for it. 'call_baseline' is the engine's own default")
+    ap.add_argument("--browser-input", action="store_true",
+                    help="engine: let the page use the browser's microphone and upload a WAV file (in memory only; "
+                         "refused with --record). --audio is then optional")
     ap.add_argument("--metadata", type=Path, help="metadata table for sentence ids (default "
                     "data/processed/metadata_labelled.csv)")
     ap.add_argument("--fixture-seed", type=int, default=0)
@@ -645,8 +774,9 @@ def build_session(args: argparse.Namespace, root: Path) -> tuple[Session, dict[s
     cfgs = A.read_configs(args.configs_dir or root / "configs")
     names, covered, uncovered = A.state_coverage(cfgs["states_mapping"])
     header: dict[str, Any] = {"source_mode": args.source}
-    if args.source != "engine" and (args.audio or args.audio_b or args.checkpoint or args.live):
-        raise A.DemoError("--audio, --audio-b, --checkpoint and --live belong to --source engine")
+    browser = bool(getattr(args, "browser_input", False))
+    if args.source != "engine" and (args.audio or args.audio_b or args.checkpoint or args.live or browser):
+        raise A.DemoError("--audio, --audio-b, --checkpoint, --live and --browser-input belong to --source engine")
 
     if args.source == "fixture":
         sess = fixture_session(cfgs["states_mapping"], pair=args.fixture_pair, realtime=args.realtime,
@@ -664,8 +794,13 @@ def build_session(args: argparse.Namespace, root: Path) -> tuple[Session, dict[s
     # ---- engine
     if args.live and (args.audio or args.audio_b):
         raise A.DemoError("--live takes the microphone as the borrower; do not give --audio / --audio-b")
-    if not args.live and args.audio is None:
-        raise A.DemoError("--source engine needs --audio PATH (or --live)")
+    if browser and args.live:
+        raise A.DemoError("--browser-input uses the page's microphone; do not give --live")
+    if browser and args.record is not None:
+        raise A.DemoError("--browser-input refuses --record: nothing from the microphone or an uploaded file may "
+                          "be saved")
+    if not args.live and not browser and args.audio is None:
+        raise A.DemoError("--source engine needs --audio PATH (or --live, or --browser-input)")
     if args.checkpoint is None:
         raise A.DemoError("--source engine needs --checkpoint models/checkpoints/<run>/seed_<S>")
     if not args.checkpoint.is_dir() or not (args.checkpoint / "best.pt").is_file():
@@ -678,7 +813,14 @@ def build_session(args: argparse.Namespace, root: Path) -> tuple[Session, dict[s
     A.preflight_engine(cfgs, root)  # a null safety/streaming value stops here, before the model is loaded
     loaded = A.load_checkpoint_model(args.checkpoint, cfgs)
     if not args.live:
-        sess = _engine_files_session(cfgs, loaded, root, clips_in, args)
+        hub = None
+        if browser:
+            from vaani.demo.browser_input import BrowserInput  # here: browser_input imports this module
+
+            hub = BrowserInput(cfgs, loaded.model, root, loaded.checkpoint_id, diagnostics=args.diagnostics,
+                               model_input=args.model_input, notes=_engine_notes(args), warmup_voiced_s=_warmup_s(cfgs))
+        sess = _engine_files_session(cfgs, loaded, root, clips_in, args) if paths else hub.idle
+        sess.browser_input = hub
         # "engine" scenes reuse the checkpoint loaded here, on their own audio files
         sess.engine_factory = lambda files, pair: _engine_files_session(
             cfgs, loaded, root, _read_engine_clips(cfgs, list(files), meta), args)
@@ -698,9 +840,10 @@ def build_session(args: argparse.Namespace, root: Path) -> tuple[Session, dict[s
     return Session(info, producer), header
 
 
-UNCALIBRATED_NOTE = "distress probability is UNCALIBRATED (no validation calibration yet, P4.8)"
-POPULATION_INPUT_NOTE = ("DIAGNOSTIC setting: the model input is held on TRAIN population statistics (no caller "
-                         "baseline); reason codes compare with typical speakers, not with this caller")
+UNCALIBRATED_NOTE = ("Thresholds are provisional: chosen on validation joined calls of acted speech, not calibrated "
+                     "on real calls.")
+POPULATION_INPUT_NOTE = ("Model input: population statistics, as in training. The caller-baseline option is "
+                         "implemented but not validated.")
 
 
 def _engine_notes(args: argparse.Namespace) -> list[str]:
@@ -818,7 +961,7 @@ def prepare(args: argparse.Namespace, root: Path) -> tuple[Session, DemoServer, 
             session.set_recorder(lambda: A.SessionRecorder(path, header))
             print(f"recording to {path.name} (folder {A.SESSIONS_DIR.as_posix()} unless a folder was given)")
         server = make_server(args.port, session, root / "demo" / "web", scenes,
-                             fixture_factory=fixture_factory(args, root))
+                             fixture_factory=fixture_factory(args, root), browser=session.browser_input)
         server.realtime = args.realtime
         return session, server, False
     except A.DemoError as exc:
@@ -859,6 +1002,8 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
     except KeyboardInterrupt:
         print("stopped")
     finally:
+        if server.browser is not None:
+            server.browser.shutdown()
         for s in server.all_sessions():
             s.stop()
         server.server_close()

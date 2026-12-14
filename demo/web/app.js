@@ -13,11 +13,17 @@
 // M machine room (4), ? help.
 
 import {
-  baselineText, caption, distressTrend, fmtSigned, isSample, pairCheck, planeNote, sceneLabel, statusParts,
+  baselineText, caption, distressTrend, fmt, fmtSigned, isSample, pairCheck, planeNote, sceneLabel, statusParts,
   stepScene, warmupText,
 } from "./js/format.js";
 import { buildGauge, renderClock, renderConn, renderLatency, renderStamp } from "./js/header.js";
+import { levelFraction } from "./js/downsample.js";
+import { renderGuidance } from "./js/guidance.js";
 import { columnAt, drawTiming, rawJson, renderLog, renderStages } from "./js/hood.js";
+import {
+  ALTERNATIVES, chunkSender, countdownText, failureText, FIXED_NOTE, LISTENING_TEXT, livePost, MAX_UPLOAD_BYTES,
+  notSure, openMic, pageToken, scoresOnly, TRY_SENTENCE, TRY_TAKES, uploadNote,
+} from "./js/live.js";
 import { drawPairRibbon, sentenceText } from "./js/pair.js";
 import {
   renderAudit, renderClipSwitch, renderDeviations, renderDocket, renderEthicsLive, renderLegend, renderLimits,
@@ -46,8 +52,10 @@ const params = new URLSearchParams(window.location.search);
 const fixture = params.get("source") === "fixture";
 const pair = ["1", "true"].includes(params.get("pair") || "");
 let sceneId = params.get("scene") || null;  // a presenter scene, or null for the server's / fixture session
-// the query that picks the session: a scene, the SAMPLE fixture, or the server's own session
+let browserMode = false;  // following the browser-input session (microphone or WAV file)
+// the query that picks the session: browser input, a scene, the SAMPLE fixture, or the server's own session
 function query() {
+  if (browserMode) return "?source=browser";
   if (sceneId) return `?scene=${encodeURIComponent(sceneId)}`;
   return fixture ? `?source=fixture${pair ? "&pair=1" : ""}` : "";
 }
@@ -72,6 +80,18 @@ let explain = false;      // section 4: one plain sentence under each stage name
 let logUpdates = [];      // the updates behind the log lines (for the raw-JSON hover)
 let chartGeom = null;     // the time chart's columns (for the raw-JSON hover)
 let chartHover = -1;
+let guidance = null;      // /guidance: {guidance: {name: line}, allowed: {state: [actions]}}
+// browser input (only when the server runs --browser-input and put its token in this page)
+const token = pageToken(document);
+let liveInfo = null;      // /live/info
+let mic = null;           // the open microphone (live.js openMic handle)
+let sender = null;        // the chunk sender of the running microphone session
+let micT0 = null;         // when the first chunk was sent (ms, performance.now)
+let sentSamples = 0;
+let uploading = false;    // a WAV file is playing through the engine
+let starting = false;
+let tryTake = null;       // "calm" / "upset" while a Try-it take runs
+const tryUpdates = { calm: [], upset: [] };  // Try it yourself: scores only (live.js scoresOnly), this page only
 
 const dpr = () => window.devicePixelRatio || 1;
 
@@ -88,8 +108,19 @@ function planeClips() {
   return [currentClip()];
 }
 
-// the two columns of section 5: clip a and clip b (null where there is none)
+// Try it yourself: the two takes as clips (built from the kept scores), or null when there is none
+function tryClips() {
+  if (!tryUpdates.calm.length && !tryUpdates.upset.length) return null;
+  const s = createStore();
+  for (const k of ["calm", "upset"]) for (const u of tryUpdates[k]) ingest(s, u);
+  return ["calm", "upset"].map((k) => s.clips.get(k) || null);
+}
+
+// the two columns of section 5: clip a and clip b (null where there is none); the two takes of
+// "Try it yourself" when there are any
 function pairClips() {
+  const takes = tryClips();
+  if (takes) return takes;
   const ids = clipIds(store);
   return [ids[0], ids[1]].map((id) => (id === undefined ? null : store.clips.get(id)));
 }
@@ -136,11 +167,18 @@ function renderHood(clip, clipLabel) {
 
 // 5. the matched-text pair: the same received fields per clip, side by side
 function renderPair() {
+  const takes = tryClips() !== null;
   const [a, b] = pairClips();
-  const check = b ? pairCheck(a ? a.sentenceId : null, b.sentenceId)
+  let check = b ? pairCheck(a ? a.sentenceId : null, b.sentenceId)
     : { ok: false, text: "one clip only: this view needs a pair (press N for a pair scene)" };
+  if (takes) {
+    check = a && b ? { ok: true, text: "your voice: the same sentence, said twice (scores only; a demonstration, not a measurement)" }
+      : { ok: false, text: "your voice: say the sentence once more for the second take" };
+  }
   $("pair-check").textContent = check.text;
   $("pair-check").dataset.ok = String(check.ok);
+  $("pair-who-a").textContent = takes ? TRY_TAKES.calm : "clip a";
+  $("pair-who-b").textContent = takes ? TRY_TAKES.upset : "clip b";
   [["a", a], ["b", b]].forEach(([k, clip]) => {
     $(`pair-sid-${k}`).textContent = sentenceText(clip);
     renderDeviations($(`pair-devs-${k}`), $(`pair-dev-note-${k}`), clip ? clip.last : null);
@@ -167,6 +205,8 @@ function renderPanels() {
   $("ethics-clip").textContent = clipLabel;
   renderRatchet($("ratchet"), $("latch-note"), u);
   renderStripAction($("strip-action"), $("s-action"), $("s-reasons"), u);
+  renderGuidance($("s-guidance"), u, guidance);  // the received action's line, for the agent only
+  renderLiveStatus(u);
   renderDocket($("docket"), u);
   renderAudit($("audit"), auditTail(clip, 6), (e) => isFinalAudit(clip, e), (e) => auditReasonText(clip, e));
   renderEthicsLive($("e-state"), $("e-reasons"), u);
@@ -223,6 +263,8 @@ function renderEnd(note) {
 }
 
 function onNewSession(meta) {
+  // the server replays a session from its start on every connect: a running take starts over too
+  if (browserMode && tryTake) tryUpdates[tryTake] = [];
   reset(store, meta);
   shownT = null;
   chartHover = -1;
@@ -268,6 +310,211 @@ function frame(now) {
   window.requestAnimationFrame(frame);
 }
 
+// ------------------------------------------------------------------ browser input (microphone, WAV file)
+function showFail(text) {
+  const p = $("live-fail");
+  p.textContent = text || "";
+  p.hidden = !text;
+}
+
+// the plain line under the controls after an upload (stereo only); cleared by any new start
+function showUploadNote(text) {
+  const p = $("upload-note");
+  p.textContent = text || "";
+  p.hidden = !text;
+}
+
+function setLiveUi() {
+  const running = Boolean(mic) || uploading || starting;
+  $("mic-start").disabled = running;
+  $("mic-stop").disabled = !(mic || uploading);
+  $("wav-file").disabled = running;
+  $("try-calm").disabled = running;
+  $("try-upset").disabled = running;
+  $("try-stop").disabled = !(mic && tryTake);
+  $("mic-listening").hidden = !mic;
+  if (!mic) $("mic-level").style.setProperty("--level", "0");
+  updateCountdown();
+}
+
+function updateCountdown() {
+  const gotUpdate = browserMode && store.nUpdates > 0;
+  const el = $("mic-countdown");
+  if (!mic || micT0 === null) { el.textContent = mic ? countdownText(0, liveInfo && liveInfo.window_s, gotUpdate) : ""; return; }
+  el.textContent = countdownText((performance.now() - micT0) / 1000, liveInfo && liveInfo.window_s, gotUpdate);
+}
+
+// the scoring indicator and the "not sure" label of the browser-input session
+function renderLiveStatus(u) {
+  if (!liveInfo) return;
+  const sc = $("mic-scoring");
+  if (!browserMode) {
+    sc.textContent = "";
+    sc.dataset.active = "false";
+  } else if (store.ended) {
+    sc.textContent = `scoring finished: ${store.nUpdates} updates`;
+    sc.dataset.active = "false";
+  } else if (u) {
+    sc.textContent = `scoring: update ${store.nUpdates}, audio time ${fmt(u.t_s, 1)} s`;
+    sc.dataset.active = "true";
+  } else {
+    sc.textContent = mic || uploading ? "scoring: waiting for the first window" : "";
+    sc.dataset.active = "false";
+  }
+  const unsure = browserMode && notSure(u, liveInfo.min_confidence);
+  const ns = $("mic-notsure");
+  ns.hidden = !unsure;
+  ns.title = unsure ? `confidence ${fmt(u.confidence)} is below the configured minimum ${fmt(liveInfo.min_confidence)}` : "";
+  updateCountdown();
+}
+
+// follow the browser-input session on the event stream
+function followBrowserSession() {
+  browserMode = true;
+  sceneId = null;
+  window.history.replaceState(null, "", window.location.pathname);
+  setPaused(false);
+  stream.reopen();
+}
+
+function onChunk(buf) {
+  if (!sender) return;
+  if (micT0 === null) micT0 = performance.now();
+  sentSamples += buf.byteLength / 2;
+  sender.send(buf);
+  if (liveInfo && sentSamples >= liveInfo.max_session_s * liveInfo.sample_rate_hz) stopMic("limit");
+}
+
+async function startMic(take) {
+  if (mic || uploading || starting) return;
+  showFail("");
+  showUploadNote("");
+  starting = true;
+  setLiveUi();
+  try {
+    mic = await openMic({ onChunk, onLevel: (r) => $("mic-level").style.setProperty("--level", String(levelFraction(r))) });
+  } catch (err) {
+    starting = false;
+    setLiveUi();
+    showFail(failureText(err && err.kind ? err.kind : "unsupported"));
+    return;
+  }
+  let r = null;
+  try {
+    r = await livePost("start", token);
+  } catch (err) {
+    r = null;
+  }
+  starting = false;
+  if (!r || !r.ok) {
+    const m = mic;
+    mic = null;
+    m.stop();
+    setLiveUi();
+    showFail(r && r.data && r.data.error ? `${r.data.error}. ${ALTERNATIVES}` : failureText("connection"));
+    return;
+  }
+  micT0 = null;
+  sentSamples = 0;
+  sender = chunkSender(token, (kind) => stopMic(kind));
+  tryTake = take || null;
+  if (tryTake) tryUpdates[tryTake] = [];
+  followBrowserSession();
+  setLiveUi();
+}
+
+// stop the microphone: the last chunks are sent, then the server scores the final partial window
+async function stopMic(failKind) {
+  if (!mic) return;
+  const m = mic;
+  const s = sender;
+  mic = null;
+  sender = null;
+  m.stop();
+  setLiveUi();
+  let kind = failKind || null;
+  if (s) await s.drained();
+  if (kind !== "connection") {
+    try {
+      await livePost("stop", token);
+    } catch (err) {
+      kind = "connection";
+    }
+  }
+  if (kind) showFail(failureText(kind));
+}
+
+async function stopUpload() {
+  try {
+    await livePost("stop", token);
+  } catch (err) {
+    showFail(failureText("connection"));
+  }
+}
+
+async function uploadFile(file) {
+  if (!file || mic || uploading || starting) return;
+  showFail("");
+  showUploadNote("");
+  if (file.size > MAX_UPLOAD_BYTES) { showFail("the file is larger than 20 MB"); return; }
+  starting = true;
+  setLiveUi();
+  let r = null;
+  try {
+    r = await livePost("upload", token, await file.arrayBuffer());  // the bytes go to the local server only
+  } catch (err) {
+    r = null;
+  }
+  starting = false;
+  $("wav-file").value = "";
+  if (!r || !r.ok) {
+    setLiveUi();
+    showFail(r && r.data && r.data.error ? `${r.data.error}.` : failureText("connection"));
+    return;
+  }
+  uploading = true;
+  tryTake = null;
+  showUploadNote(uploadNote(r.data && r.data.channels));
+  followBrowserSession();
+  setLiveUi();
+}
+
+function resetTakes() {
+  if (mic && tryTake) stopMic();
+  tryTake = null;
+  tryUpdates.calm = [];
+  tryUpdates.upset = [];
+  $("try-status").textContent = "";
+  panelsDirty = true;
+  needsDraw = true;
+  setLiveUi();
+}
+
+function setupBrowserInput() {
+  if (!token) return;  // the server did not enable browser input (no token in this page)
+  fetch("/live/info")
+    .then((r) => r.json())
+    .then((d) => {
+      if (!d || d.available !== true) return;
+      liveInfo = d;
+      $("live-note").textContent = FIXED_NOTE;
+      $("mic-listening").textContent = LISTENING_TEXT;
+      $("try-sentence").textContent = TRY_SENTENCE;
+      $("live-input").hidden = false;
+      $("try-it").hidden = false;
+      $("mic-start").addEventListener("click", () => startMic(null));
+      $("mic-stop").addEventListener("click", () => (mic ? stopMic() : stopUpload()));
+      $("wav-file").addEventListener("change", (e) => uploadFile(e.target.files && e.target.files[0]));
+      $("try-calm").addEventListener("click", () => startMic("calm"));
+      $("try-upset").addEventListener("click", () => startMic("upset"));
+      $("try-stop").addEventListener("click", () => stopMic());
+      $("try-reset").addEventListener("click", resetTakes);
+      window.setInterval(updateCountdown, 250);
+      setLiveUi();
+    })
+    .catch(() => {});
+}
+
 // ------------------------------------------------------------------ presenter scenes
 function loadScenes() {
   return fetch("/scenes")
@@ -296,6 +543,8 @@ function switchScene(dir) {
     .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
     .then(({ ok, d }) => {
       if (!ok) { renderEnd(`scene not started: ${d.error || "refused"}`); return; }
+      if (mic) stopMic();
+      browserMode = false;
       sceneId = id;
       window.history.replaceState(null, "", `${window.location.pathname}${query()}`);
       setPaused(false);
@@ -410,11 +659,17 @@ function start() {
     .then((r) => r.json())
     .then((d) => renderScope($("scope-items"), d, false))
     .catch(() => renderScope($("scope-items"), null, true));
+  fetch("/guidance")
+    .then((r) => r.json())
+    .then((d) => { guidance = d && d.guidance && d.allowed ? d : null; panelsDirty = true; })
+    .catch(() => { guidance = null; });
+  setupBrowserInput();
   stream = connect(eventsUrl, {
     meta: onNewSession,
     restart: onNewSession,
     update(u) {
       ingest(store, u);
+      if (browserMode && tryTake) tryUpdates[tryTake].push(scoresOnly(u, tryTake));
       panelsDirty = true;
       needsDraw = true;
     },
@@ -423,6 +678,14 @@ function start() {
       const n = d && Number.isInteger(d.n_updates) ? d.n_updates : store.nUpdates;
       renderConn($("conn"), "ended", `session ended (${n} updates)`);
       renderEnd();
+      if (browserMode) {
+        // the server ended the session while the microphone was still open: the limit, or no chunk arrived
+        if (mic) stopMic(liveInfo && sentSamples >= liveInfo.max_session_s * liveInfo.sample_rate_hz ? "limit" : "connection");
+        if (tryTake) $("try-status").textContent = `${TRY_TAKES[tryTake]}: ${tryUpdates[tryTake].length} updates kept (scores only)`;
+        tryTake = null;
+        uploading = false;
+        setLiveUi();
+      }
     },
     serverError(msg) {
       store.serverError = msg;
@@ -434,6 +697,7 @@ function start() {
       // the server went away (restart, crash, laptop sleep): say so plainly; what is on screen is
       // the last update received, and the page starts over from the session's start on reconnect
       if (state === "retrying") renderEnd(CONN_LOST);
+      if (state === "retrying" && browserMode && mic) stopMic("connection");
     },
     bad: showPageError,
   });

@@ -146,6 +146,8 @@ export function sourceStamp(meta, u) {
   const mode = meta ? meta.mode : null;
   // the server could not start its source (run_demo.py --error-page): no source is running at all
   if (mode === "error" && !u) return { kind: "wait", text: "source: not started", sub: "see the message on this page" };
+  // browser input is on but nothing was started yet (run_demo.py --browser-input without --audio)
+  if (mode === "idle" && !u) return { kind: "wait", text: "source: not started", sub: "use the microphone or play a WAV file" };
   const sub = mode === "fixture" ? "fixture: synthetic scores, real safety code on a sample config"
     : mode === "replay" ? "replay of a recorded session: nothing is computed now"
       : meta && meta.live ? "engine on the microphone" : mode === "engine" ? "engine on an audio file" : "";

@@ -1,0 +1,7 @@
+{
+  "CONTINUE": "No concern detected. Continue the conversation normally.",
+  "SLOW_EMPATHISE": "Slow your pace and soften your tone. Acknowledge the borrower's situation. Pause before the next question. Do not press for payment.",
+  "OFFER_RESTRUCTURING": "The borrower sounds stressed. You may offer to discuss a repayment plan or restructuring option. Do not press for an immediate payment.",
+  "HAND_OFF": "Distress detected. Stop the collection conversation and transfer to a human specialist now.",
+  "SAFE_BRANCH": "Audio quality is low or the system is unsure. It keeps the last state and recommends nothing stronger."
+}

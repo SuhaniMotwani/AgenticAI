@@ -27,6 +27,7 @@ Run these from the repo root with the project `.venv`, then open `http://127.0.0
 | `engine`, file | `... --source engine --audio <call.wav> --checkpoint models/checkpoints/<run>/seed_42` | yes | engine output |
 | `engine`, matched-text pair | `... --audio <a.wav> --audio-b <b.wav> --checkpoint ...` | yes | two clips side by side |
 | `engine`, microphone | `... --source engine --live --checkpoint ...` | yes | engine output |
+| `engine`, browser microphone or WAV upload (D5) | `... --source engine --browser-input --checkpoint ...` (add `--audio <call.wav>` to keep a file session too) | yes | engine output (section 5b) |
 | `replay` | `... --source replay --session logs/demo_sessions/<name>.jsonl` | no | as recorded (a recorded sample stays **SAMPLE DATA**) |
 
 **Options**
@@ -40,7 +41,9 @@ Run these from the repo root with the project `.venv`, then open `http://127.0.0
 - `--autostart`: start the session at once. Otherwise it starts when the page first connects to `/events`.
 - `--metadata PATH`: the metadata table used to look up sentence ids. The default is `data/processed/metadata_labelled.csv`.
 - `--fixture-seed`, `--fixture-seconds`: change the synthetic scenario.
-- `--model-input call_baseline|population` (engine source; DIAGNOSTIC): `population` holds the model's eGeMAPS input on TRAIN population statistics, as in training (a fresh baseline per window; streaming/engine.py `model_input`). The call baseline is then not used, so there is no warm-up. The reason codes and `top_deviations` come from the model's own population z-scores (the same safety-layer `top_reasons`, the same configured features, top_k and min |z|). `reason_text` then reads "<reasons> (compared with typical speakers)" or "no notable change compared with a typical speaker", and `/status` notes the setting. The default `call_baseline` is unchanged; this was checked bit-identical on synthetic and real calls. Not for the stage until a human decides (ASSUMPTIONS A27).
+- **D5: `population` is now the demo server's default** (`run_demo.py` uses the server's default). The live thresholds were set for it (ASSUMPTIONS A28, A34). The engine's own default is still `call_baseline`; pass `--model-input call_baseline` to get it in the demo. The text below describes the two settings.
+- `--browser-input` (engine source, D5): the page may use the browser's microphone and play an uploaded WAV file through the engine (section 5b). `--audio` is then optional. It refuses `--record` and `--live`.
+- `--model-input call_baseline|population` (engine source): `population` holds the model's eGeMAPS input on TRAIN population statistics, as in training (a fresh baseline per window; streaming/engine.py `model_input`). The call baseline is then not used, so there is no warm-up. The reason codes and `top_deviations` come from the model's own population z-scores (the same safety-layer `top_reasons`, the same configured features, top_k and min |z|). `reason_text` then reads "<reasons> (compared with typical speakers)" or "no notable change compared with a typical speaker", and `/status` notes the setting. The default `call_baseline` is unchanged; this was checked bit-identical on synthetic and real calls. Not for the stage until a human decides (ASSUMPTIONS A27).
 - `--error-page`: if the source cannot start (missing or corrupt audio, missing checkpoint, WavLM not cached, no microphone), keep the server up and show the one-line reason on the page instead of exiting. `/status` then has `mode` `"error"`, no updates are ever sent, the stamp reads "source: not started", and paths in the message are reduced to file names. The process exits with 2 when stopped. Use it on stage.
 - If `demo/scenes.local.json` exists (git-ignored, written by `scripts/make_demo_call.py`), it is used instead of `demo/scenes.json`, and the server prints which one it reads.
 
@@ -84,6 +87,10 @@ Each clip's sentence id is looked up in the metadata table by audio file name:
 | `POST /restart` | Starts the session again with new engine instances (not for `--live` or a recorded session) |
 | `?source=fixture` (`&pair=1`) | On `/events`, `/status` and `/restart`: use the **SAMPLE DATA** fixture session (one clip, or the pair) instead of the server's own session, whatever `--source` the server runs with. It is created on first use with the same `--fixture-seed`, `--fixture-seconds` and pacing options. On a `--source fixture` server with the same pair setting, it is the server's own session. |
 | `?scene=<id>` | On `/events`, `/status` and `/restart`: the session of that scene, created on first use (section 6). HTTP 404 with the reason when the scene cannot play here. `/status` then carries `"scene": {"id", "title"}`. |
+| `GET /guidance` | `{"guidance": <demo/agent_guidance.json>, "allowed": {state: [actions]}}`. The file is checked: exactly one non-empty line per action of the safety layer's action sets, plus `SAFE_BRANCH`. `allowed` is `ACTIONS_BY_STATE` from `safety/actions.py`. HTTP 500 with `guidance: null` when the file is wrong. |
+| `GET /live/info` | With `--browser-input`: the limits (16 kHz, 120 s, 0.5 s per chunk, 20 MB per file), the window length and the configured `min_confidence`. Otherwise `{"available": false}`. The token is never in it. |
+| `POST /live/start`, `/live/chunk`, `/live/stop`, `/live/upload` | `--browser-input` only (404 otherwise). Refused with 403 unless `Host` and `Origin` are this server at 127.0.0.1, `Sec-Fetch-Site` (when sent) is `same-origin`, and the `X-Vaani-Token` header carries the random per-run token the server writes into the served page. A body over the limit is refused (413) before it is read. One session at a time (409 `busy`); 409 `limit` past 120 s. |
+| `?source=browser` | On `/events` and `/status`: the browser-input session (the last one started, or an idle one). |
 
 The server binds to 127.0.0.1 only, and there is no option to change that. It makes no outbound network call, and the test run checks this.
 
@@ -150,7 +157,8 @@ Every update is one JSON object with exactly these keys, in this order. Strict J
 - **No ASR, no transcript.** No words are used or shown anywhere in the demo path. A sentence id is a code only.
 - **4 of 7 states are covered.** evasive, resigned and cooperative have no training data (`states_mapping.yaml uncovered_states`). They still get a probability from the head, but it is not learned from examples of them. The page must flag them.
 - **The agent channel is not analysed.** It is used only for turn boundaries. A mono file is treated as borrower only.
-- **The distress probability is uncalibrated** until the validation calibration (P4.8) exists.
+- **The distress probability is uncalibrated** until the validation calibration (P4.8) exists. `/status` notes (D5): "Thresholds are provisional: chosen on validation joined calls of acted speech, not calibrated on real calls."
+- **Browser microphone (D5):** the model was trained on acted English clips; a visitor's voice, accent or microphone may give different results. The page says so. It is a demonstration, not a measurement.
 - **What reason codes mean.** They describe which input features moved against the caller's own baseline, not the network's reasoning.
 - **What is shown as n/a.** Per-stage timings, the baseline warm-up flag and the top deviations are n/a for a replay of a session recorded without diagnostics, and for an engine run with `--no-diagnostics`. Stage timings are n/a for sample data. Stage timings are a measurement on the demo machine, not a latency claim.
 
@@ -170,7 +178,8 @@ Open `http://127.0.0.1:8765/` for the server's own source, or `http://127.0.0.1:
 - `js/header.js` (clock, stamp, latency);
 - `js/hood.js` (section 4: stages, log, time chart, raw JSON);
 - `js/pair.js` (section 5: the whole-clip state ribbon);
-- `js/stream.js` (`/events`, retry, reopen on another scene).
+- `js/stream.js` (`/events`, retry, reopen on another scene);
+- D5: `js/guidance.js` (the agent guidance line), `js/live.js` (browser input: texts, requests, microphone capture), `js/downsample.js` (to 16 kHz 16-bit, 100 ms chunks), `js/mic-worklet.js` (the AudioWorklet).
 
 Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
 
@@ -189,7 +198,7 @@ Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
     - **SAMPLE DATA** (red, double border): any sample session or update, including a replay of a recorded sample.
     - **REPLAY · recorded engine session · `checkpoint_id`** (dashed border): a replay of a recorded engine session. A replay never says LIVE; neither does a source that does not report its mode.
     - **REAL MODEL · audio file, played in real time · `checkpoint_id`**: the real engine running now on an audio file (`--source engine --audio …`, or an engine scene). It never says LIVE.
-    - **LIVE ENGINE · `checkpoint_id`**: only the real engine on the microphone (`--source engine --live`; the server reports `live: true` only on that path).
+    - **LIVE ENGINE · `checkpoint_id`**: only the real engine on a microphone (`--source engine --live`, or the browser microphone with `--browser-input`; the server reports `live: true` only on those two paths). An uploaded WAV file shows REAL MODEL.
   - Connection state.
   - Latency gauge against the 500 ms budget: last `latency_ms` and the rolling p95 of the last 60 measured updates. Sample data says "not measured".
 - **Paper roll.** 60 s visible; the paper moves right to left past a fixed pen. Each lane's title sits in a band **above** the lane, never on the ink. The left scale reads "high" (top) and "low" (bottom); the exact latest values are written after the pen.
@@ -272,6 +281,33 @@ Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
 - After `end` it offers "run it again (R)" (POST `/restart`) when the session is restartable.
 - **Screen sizes:** section 1 fits 1366×768 and 1920×1080 in single-clip mode. This was checked in headless Chrome with those viewport sizes. A real browser window at 1366×768 has less height (tabs, address bar): press F for full screen.
 
+### 5b. Agent guidance and browser input (D5)
+
+**Agent guidance.** Under the reason codes in section 1's action panel, labelled "for the agent only", the page shows the line of `demo/agent_guidance.json` for the **received** action (the five lines are fixed text; edit only that file). It shows a line only when the received state's own action set (`/guidance` `allowed`, from `safety/actions.py`) contains the action, so after a latch the CONTINUE and OFFER_RESTRUCTURING lines cannot appear, whatever arrives. Nothing is shown when no action was computed. When `safe_branch` is true, the SAFE_BRANCH line is added under the action's line (ASSUMPTIONS A35). Nothing is ever built or sent for the borrower.
+
+**Browser input** (server started with `--browser-input`; the panel is hidden otherwise). Open the page at `http://127.0.0.1:8765/`, never `localhost`: the server refuses requests whose `Host` or `Origin` is not 127.0.0.1, and the browser only allows the microphone on 127.0.0.1 or HTTPS.
+- **use my microphone:** the browser asks for microphone permission. The page captures the microphone, downsamples it to 16 kHz mono 16-bit in an AudioWorklet (a ScriptProcessor fallback when AudioWorklet is missing) and POSTs about 100 ms per request. The server feeds the chunks to the real engine as the borrower channel (agent channel silent). **stop** sends the last chunks, then the server scores the final partial window and ends the session. Stamp: **LIVE ENGINE**.
+- **Shown while listening:** an input level meter (computed in the browser), "listening, nothing is stored", "speak for at least 3 seconds: N s to go" until the first update, a scoring indicator (update count and audio time), "not sure" when the received `confidence` is below `thresholds.min_confidence` in `configs/safety.yaml` (0.35), and the fixed note: "This model was trained on acted English clips. It may react differently to your voice, accent or microphone. This is a demonstration, not a measurement."
+- **or play a WAV file in real time:** 16-bit PCM only, mono or stereo (stereo: the configured borrower channel, A37), any rate from 8 to 192 kHz (resampled in memory), at most 120 s and 20 MB. Anything else is refused with one plain line. It is played through the engine in real time; stamp **REAL MODEL · audio file, played in real time · `checkpoint_id`**.
+- **Limits:** one session at a time; 120 s per session; 0.5 s per chunk; a session ends after 5 s without a chunk (A38).
+- **Failure messages** (plain, no stack trace, no path), each followed by "You can upload a WAV file instead, or play a recorded replay (press N for the scenes).": microphone permission denied; no usable microphone; this browser cannot capture the microphone; connection to the demo server lost; session limit reached (120 s).
+- **Nothing is stored.** Audio stays in memory (the request body, then the engine's queue and ring buffers) and is dropped at the end of the session. Nothing is logged (the server's request log is off; the token is never printed). `--browser-input` refuses `--record`.
+
+**Try it yourself** (section 5, browser input only). The page shows one fixed sentence (A39) and asks the visitor to say it twice: **take 1: calm**, then **take 2: as if upset**. Each take is its own microphone session. The two takes appear side by side in the pair view, labelled "your voice · calm" and "your voice · as if upset". Only score fields of each update are kept, in the page's memory (no audio envelope, no audit entries); **reset** clears them. No accuracy is claimed.
+
+**Measured delay** (D5, this development laptop, real checkpoint, CPU, a 20 s demo call POSTed in real time in 0.1 s chunks, not a browser): from the chunk that completes a window to the update on `/events`, median 235 ms, p95 280 ms, max 323 ms over 17 windows; the first window of a fresh server took 1067 ms (model warm-up). The engine's own `latency_ms` on the same windows: median 232 ms, p95 266 ms. A browser adds its own capture and network time, which was not measured.
+
+**Browser downsampling** (D5b, `scripts/measure_browser_downsampling.py`). 50 VALIDATION clips (seed 1234, 25 CREMA-D + 25 RAVDESS), each upsampled to 48 kHz in memory, then brought to 16 kHz 16-bit by the page's algorithm (ported to Python; a test checks the port against the JS) and, separately, by training's `resample_poly`. Both were scored through the real engine with population input. Values are the absolute difference in clip distress (the highest window `distress_prob`). Nine RAVDESS clips had no scored window in either version, so 41 clips are counted. PROVISIONAL: acted speech, short clips, two corpora, a synthetic 48 kHz source (a real microphone adds its own differences, not measured).
+
+| page filter | mean | p95 | max | predicted state changes |
+|---|---|---|---|---|
+| box (D5) | 0.0134 | 0.0685 | 0.0933 | 3 of 41 (7.3%) |
+| Kaiser-windowed sinc (D5b, now used) | 0.0080 | 0.0380 | 0.0884 | 1 of 41 (2.4%) |
+
+The box filter failed the task's limit (state changes on at most 5% of clips), so D5b replaced it: a windowed sinc with Kaiser beta 5, 10 zero crossings on each side, cut-off 8 kHz, one tap set per output phase. It holds back about 0.6 ms of audio (30 input samples at 48 kHz) for the filter's look-ahead.
+
+`docs/LIVE_TRIAL.md` is the empty table for recording live trials (tester IDs only, no names, no audio).
+
 ### Manual checklist (Playwright is not installed, so there is no browser test in the suite)
 Run `python scripts/run_demo.py --source fixture`, open the page in Chrome or Edge with the developer tools console open, and tick:
 - [ ] `/?source=fixture` loads with **no console errors or warnings** and no failed request in the Network tab (only `app.css`, `app.js`, `js/*.js`, `/events?source=fixture`).
@@ -305,3 +341,8 @@ Run `python scripts/run_demo.py --source fixture`, open the page in Chrome or Ed
 - [ ] D3: section 7 lists exactly the items and statuses of `demo/scope.json`.
 - [ ] D3: replay a recorded **engine** session (`--source replay --session …`): the stamp reads "REPLAY · recorded engine session · …", never LIVE.
 - [ ] D3b: the engine on an audio file (`--source engine --audio …`) shows "REAL MODEL · audio file, played in real time · …", never LIVE. Only `--live` (the microphone) shows "LIVE ENGINE · …".
+- [ ] D5 (not yet checked in a real browser): with `--source engine --browser-input --checkpoint …` at `http://127.0.0.1:8765/`, the panel under "Live call" appears; the action panel shows one guidance line labelled "for the agent only" that matches the received action.
+- [ ] D5: "use my microphone" asks for permission; the level meter moves; "listening, nothing is stored" and the countdown show; the first update arrives about 3 s after speaking starts; the stamp reads "LIVE ENGINE · …"; stop scores the last partial window and ends the session.
+- [ ] D5: deny the permission, unplug the microphone, and open the page at `localhost`: each gives a plain message offering the upload and the replay (at `localhost` the server refuses the requests).
+- [ ] D5: upload a 16-bit WAV (mono, then stereo at 44.1 kHz): "REAL MODEL · audio file, played in real time · …"; a 24-bit or an MP3 file is refused with one line.
+- [ ] D5: "Try it yourself": take 1 and take 2 show side by side as "your voice · calm" and "your voice · as if upset"; reset clears them; no file appears anywhere on disk.

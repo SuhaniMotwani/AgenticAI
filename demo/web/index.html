@@ -6,6 +6,8 @@
 <title>VAANI-Safe: the call room</title>
 <!-- no favicon request (an empty data URL); every other file is served by the local demo server -->
 <link rel="icon" href="data:,">
+<!-- the local server writes its per-run token here when browser input is on (empty otherwise) -->
+<meta name="vaani-live" content="">
 <link rel="stylesheet" href="app.css">
 <script type="module" src="app.js"></script>
 </head>
@@ -63,6 +65,24 @@
     <h2 id="live-title"><span class="num">1</span>Live call</h2>
     <p id="warmup" class="note"></p>
     <div id="session-end" class="session-end"></div>
+    <!-- browser input (server started with --browser-input): microphone or a WAV file, in memory only -->
+    <div id="live-input" class="live-input" hidden>
+      <div class="live-controls" role="group" aria-label="browser input">
+        <button id="mic-start" type="button">use my microphone</button>
+        <button id="mic-stop" type="button" disabled>stop</button>
+        <label class="upload">or play a WAV file in real time <input id="wav-file" type="file" accept=".wav,audio/wav,audio/x-wav"></label>
+      </div>
+      <div class="live-status" aria-live="polite">
+        <span class="meter" aria-hidden="true"><span id="mic-level" class="meter-fill"></span></span>
+        <span id="mic-listening" class="listening" hidden>listening, nothing is stored</span>
+        <span id="mic-countdown" class="countdown"></span>
+        <span id="mic-scoring" class="scoring" data-active="false"></span>
+        <span id="mic-notsure" class="notsure" hidden>not sure</span>
+      </div>
+      <p id="upload-note" class="upload-note" hidden></p>
+      <p id="live-fail" class="live-fail" role="alert" hidden></p>
+      <p id="live-note" class="live-note"></p>
+    </div>
   </div>
   <div class="roll-wrap">
     <canvas id="roll" role="img" aria-label="Paper roll: borrower voice envelope with arousal, valence and distress traces, agent channel (not analysed) and the state ribbon"></canvas>
@@ -109,6 +129,7 @@
         <div id="s-action" class="action">n/a</div>
         <span class="label">reason codes, verbatim</span>
         <ul id="s-reasons" class="reasons"><li>n/a</li></ul>
+        <div id="s-guidance" class="guidance" aria-live="polite" hidden></div>
       </div>
     </div>
   </div>
@@ -205,10 +226,22 @@
 <section id="same-sentence" class="sec" data-section="5" aria-labelledby="pair-title">
   <h2 id="pair-title"><span class="num">5</span>Same sentence, different voice</h2>
   <p class="sec-note">Two recordings of the same sentence. Only the sentence id code is shown, never the words.</p>
+  <!-- Try it yourself (browser input only): two takes of one fixed sentence; scores only, kept in this page -->
+  <div id="try-it" class="try-it" hidden>
+    <h3>Try it yourself <span class="label">your voice; only the scores are kept, in this page, until reset</span></h3>
+    <p class="try-sentence">Say this sentence twice, first calmly, then as if upset: <q id="try-sentence"></q></p>
+    <div class="live-controls" role="group" aria-label="try it yourself">
+      <button id="try-calm" type="button">take 1: calm</button>
+      <button id="try-upset" type="button">take 2: as if upset</button>
+      <button id="try-stop" type="button" disabled>stop this take</button>
+      <button id="try-reset" type="button">reset</button>
+    </div>
+    <p id="try-status" class="note"></p>
+  </div>
   <p id="pair-check" class="pair-check" data-ok="false">waiting for two clips</p>
   <div class="pair-cols">
     <div class="pair-col" id="pair-col-a">
-      <h3>clip a <span class="label">sentence id</span> <span id="pair-sid-a" class="sid">n/a</span></h3>
+      <h3><span id="pair-who-a">clip a</span> <span class="label">sentence id</span> <span id="pair-sid-a" class="sid">n/a</span></h3>
       <div class="pribbon-wrap"><canvas id="pair-ribbon-a" role="img" aria-label="Clip a: top state over the whole clip"></canvas></div>
       <div class="pplane-wrap"><canvas id="pair-plane-a" role="img" aria-label="Clip a: arousal against valence, 20 second trail"></canvas></div>
       <p class="pair-cap">what changed in the voice, not the words</p>
@@ -216,7 +249,7 @@
       <ul id="pair-devs-a" class="devbars" aria-label="clip a: top feature deviations, signed z"></ul>
     </div>
     <div class="pair-col" id="pair-col-b">
-      <h3>clip b <span class="label">sentence id</span> <span id="pair-sid-b" class="sid">n/a</span></h3>
+      <h3><span id="pair-who-b">clip b</span> <span class="label">sentence id</span> <span id="pair-sid-b" class="sid">n/a</span></h3>
       <div class="pribbon-wrap"><canvas id="pair-ribbon-b" role="img" aria-label="Clip b: top state over the whole clip"></canvas></div>
       <div class="pplane-wrap"><canvas id="pair-plane-b" role="img" aria-label="Clip b: arousal against valence, 20 second trail"></canvas></div>
       <p class="pair-cap">what changed in the voice, not the words</p>

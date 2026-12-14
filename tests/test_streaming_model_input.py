@@ -184,14 +184,19 @@ def test_population_input_leaves_the_safety_path_unchanged() -> None:
     assert out[0] == out[1]
 
 
-def test_demo_option_defaults_to_the_call_baseline_and_notes_the_diagnostic_setting() -> None:
+def test_demo_option_defaults_to_population_the_engine_to_the_call_baseline_and_notes_say_so() -> None:
     from vaani.demo import adapter as A
     from vaani.demo import server as S
 
-    assert S.parse_args(["--source", "fixture"]).model_input == MODEL_INPUT_CALL
-    assert S._engine_notes(S.parse_args(["--source", "fixture"])) == [S.UNCALIBRATED_NOTE]
+    # D5: the demo server (and run_demo.py, which calls it) defaults to population; the engine does not
+    assert S.parse_args(["--source", "fixture"]).model_input == MODEL_INPUT_POPULATION
+    call = S.parse_args(["--source", "fixture", "--model-input", "call_baseline"])
+    assert call.model_input == MODEL_INPUT_CALL and S._engine_notes(call) == [S.UNCALIBRATED_NOTE]
     pop = S.parse_args(["--source", "fixture", "--model-input", "population"])
     assert S._engine_notes(pop) == [S.UNCALIBRATED_NOTE, S.POPULATION_INPUT_NOTE]
+    assert S._engine_notes(S.parse_args(["--source", "fixture"])) == [S.UNCALIBRATED_NOTE, S.POPULATION_INPUT_NOTE]
+    assert S.UNCALIBRATED_NOTE == ("Thresholds are provisional: chosen on validation joined calls of acted speech, "
+                                   "not calibrated on real calls.")
     with pytest.raises(SystemExit):
         S.parse_args(["--source", "fixture", "--model-input", "train"])
     cfgs = A.read_configs(E.CONFIGS)

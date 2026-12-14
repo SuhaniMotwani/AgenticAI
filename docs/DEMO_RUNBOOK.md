@@ -5,7 +5,9 @@ Run everything from the repo root in PowerShell with the project `.venv`. Full d
 ## Warnings
 - **Never use `--no-realtime` on stage.** It plays the updates faster than real time, so the screen no longer shows what a live call would show.
 - **Never plug in a different checkpoint on the day.** Use only `models/checkpoints/run1b/seed_42`, the checkpoint that `configs/safety.yaml` was calibrated on and that the replay files were recorded with.
-- **Always start the engine with `--model-input population`.** The live thresholds (caution 0.72, latch 0.85, EMA alpha 0.3) were set for that input (ASSUMPTIONS A28). The engine's default (`call_baseline`) is not what they were set for.
+- **Always start the engine with `--model-input population`.** The live thresholds (caution 0.72, latch 0.85, EMA alpha 0.3) were set for that input (ASSUMPTIONS A28). Since D5 it is also the demo server's default; keep the flag in the commands anyway. The engine's own default (`call_baseline`) is not what they were set for.
+- **Always open `http://127.0.0.1:8765/`, never `localhost`.** The microphone and the upload are refused from any other address.
+- **Never add `--record` with `--browser-input`.** The server refuses to start: nothing from a visitor's microphone or file may be saved.
 - **Keep a USB copy** of:
   - the checkpoint folder `models/checkpoints/run1b/seed_42`;
   - the replay files `logs/demo_sessions/d4e_call_a_neutral.jsonl`, `d4e_call_b_fear.jsonl` and `d4e_call_c_sad.jsonl` (D4e: live thresholds, population input). Do not use the older `d4_*` recordings: they were made with the old thresholds;
@@ -37,6 +39,14 @@ Run everything from the repo root in PowerShell with the project `.venv`. Full d
 4. **Dry run.** Play call-a once all the way through before the audience arrives. The first update of a fresh server can take about 1 s; later updates take about 0.24 s (p50) to 0.33 s (p95).
 5. On stage, use **N / P** to step through call-a (neutral), call-b (fear) and call-c (sad). **R** restarts the current call. **Space** pauses the display.
 
+## Optional: the visitor's own voice (D5, after the three calls)
+1. Start the server with browser input as well (one command for both):
+   `.venv\Scripts\python scripts\run_demo.py --source engine --audio demo\calls\call_a_neutral.wav --checkpoint models\checkpoints\run1b\seed_42 --model-input population --browser-input --error-page`
+2. **Before the audience arrives, test the room's microphone:** open `http://127.0.0.1:8765/`, press "use my microphone", allow the permission (choose "allow while visiting the site"), speak for 5 s and check that the level meter moves and updates arrive. Then press stop. In Chrome, check the input device under the address bar's site settings if the meter stays flat.
+3. On stage: "use my microphone" in section 1, or "Try it yourself" in section 5 (the same sentence, calm then as if upset). The stamp reads "LIVE ENGINE". Say the fixed note on the page: trained on acted English clips; your voice, accent or microphone may give other results; a demonstration, not a measurement.
+4. Say: "nothing is stored: the audio stays in memory and is dropped when the session ends".
+5. Fallbacks if the microphone fails: play a WAV file with "or play a WAV file in real time" (16-bit PCM, up to 120 s and 20 MB), or a recorded replay (**N**).
+
 ## What to expect (real engine in real time, D4e, live thresholds, population input; not tuned)
 The target section starts at 10.7 s.
 - **call-a (neutral):** NORMAL and CONTINUE throughout. Max smoothed distress 0.580. No latch, no handoff.
@@ -67,6 +77,11 @@ The target section starts at 10.7 s.
 | The latency is marked OVER BUDGET more than once | Restart once (**R**). If it happens again, switch to replay. | "This laptop is busy; here is the recorded run." |
 | "disconnected, retrying" | Wait: the page retries every 2 s and replays the call from its start. If the server died, start it again (step 2). | "Reconnecting." |
 | The microphone is absent (`--live`) | Do not use live on stage. Use the files or replay. | — |
+| "Microphone permission was denied." | Click the camera/microphone icon in the address bar, allow it, reload. Or play a WAV file, or replay. | "The browser blocked the microphone; here is a file instead." |
+| "No usable microphone was found …" | Plug in the microphone or close the program using it, reload. Or play a WAV file, or replay. | Same. |
+| "This browser cannot capture the microphone here." | Use Chrome or Edge at `http://127.0.0.1:8765/` (not `localhost`). Or play a WAV file, or replay. | Same. |
+| "The connection to the demo server was lost." | Check the server console; start it again if it stopped. Or replay. | "Reconnecting." |
+| "Session limit reached (120 s)." | Expected after 2 minutes: start a new session. | "Each try is limited to two minutes." |
 | The browser shows nothing | Check the port in the console; the server prints the next free port if 8765 is busy. Rerun with `--port <that port>`. | — |
 
 ## Fallbacks, in this order
