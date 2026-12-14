@@ -74,7 +74,8 @@ def _fake_root(tmp: Path) -> Path:
     (root / paths["splits_dir"]).mkdir(parents=True, exist_ok=True)
     (root / paths["metadata_csv"]).parent.mkdir(parents=True, exist_ok=True)
     meta, splits = [], {"test": [], "train": [], "val": []}
-    spk = {"cremad:9001": "test", "cremad:9002": "test", "cremad:8001": "train", "cremad:8002": "val"}
+    # D4e: demo calls come from VALIDATION speakers only; a test-split speaker must be refused
+    spk = {"cremad:9001": "val", "cremad:9002": "val", "cremad:8001": "train", "cremad:8002": "test"}
     sents = [f"cremad:S{i:02d}" for i in range(12)]
     rng = np.random.default_rng(0)
     for s, split in spk.items():
@@ -82,7 +83,7 @@ def _fake_root(tmp: Path) -> Path:
             for lab in ("NEU", "FEA", "SAD"):
                 cid = f"{s}_{j}_{lab}"
                 rel = f"{cid.replace(':', '_')}.wav"
-                if split == "test":
+                if split == "val":
                     x = (0.2 * np.sin(2 * np.pi * (150 + 10 * j) * np.arange(int(2.5 * SR)) / SR)
                          + 0.01 * rng.standard_normal(int(2.5 * SR))).astype(np.float32)
                     soundfile.write(str(raw / rel), x, SR, subtype="PCM_16")
@@ -115,7 +116,7 @@ def test_builder_and_diagnostic_build_identical_calls_for_a_speaker(tmp_path: Pa
     files = {c: soundfile.read(str(root / "demo" / "calls" / f"call_{c}_{e}.wav"), dtype="float32")[0]
              for c, e, _ in M.CALLS}
     # the diagnostic's path: every speaker of the split, another speaker built first
-    inp = M.read_inputs("test", root)
+    inp = M.read_inputs("val", root)
     rule = M.window_rule(root)
     n = 4 if lead else None
     other = M.build_calls("cremad:9001", M.speaker_clips(inp, "cremad:9001"), inp.raw_root, 1234, rule,
@@ -142,8 +143,27 @@ def test_builder_and_diagnostic_build_identical_calls_for_a_speaker(tmp_path: Pa
 
 def test_builder_refuses_a_speaker_from_another_split(tmp_path: Path) -> None:
     root = _fake_root(tmp_path)
-    assert M.main(["--speaker", "cremad:8002", "--no-scenes"], root=root) == 2
+    for spk in ("cremad:8002", "cremad:8001"):  # a TEST-split and a TRAIN-split speaker
+        assert M.main(["--speaker", spk, "--no-scenes"], root=root) == 2
     assert not (root / "demo" / "calls").exists() or not any((root / "demo" / "calls").iterdir())
+
+
+def test_speaker_number_is_the_anonymous_validation_numbering(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root = _fake_root(tmp_path)
+    inp = M.read_inputs("val", root)
+    assert M.speaker_pool(inp) == ["cremad:9001", "cremad:9002"]  # id order, train/test speakers excluded
+    assert M.main(["--val-speaker-number", "2", "--no-scenes", "--lead-sentences", "4"], root=root) == 0
+    out = capsys.readouterr().out
+    assert "speaker: V02 (validation speaker 2 of 2" in out
+    assert not any(s in out for s in ("cremad:9001", "cremad:9002", "cremad:8001", "cremad:8002"))  # no speaker id
+    by_number = {c: soundfile.read(str(root / "demo" / "calls" / f"call_{c}_{e}.wav"), dtype="float32")[0]
+                 for c, e, _ in M.CALLS}
+    assert M.main(["--speaker", "cremad:9002", "--no-scenes", "--lead-sentences", "4", "--overwrite"], root=root) == 0
+    for c, e, _ in M.CALLS:
+        assert np.array_equal(soundfile.read(str(root / "demo" / "calls" / f"call_{c}_{e}.wav"), dtype="float32")[0],
+                              by_number[c])
+    for bad in ("0", "3"):
+        assert M.main(["--val-speaker-number", bad, "--no-scenes", "--overwrite"], root=root) == 2
 
 
 def test_choose_lead_refuses_rather_than_repeating_sentences():

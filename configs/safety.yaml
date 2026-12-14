@@ -5,7 +5,8 @@
 #
 # PROVISIONAL VALUES (set 2026-12-14). Thresholds come from VALIDATION predictions of run1b on
 # acted speech (CREMA-D + RAVDESS), 18 speakers, clips of 1-3 windows. They are NOT from real calls.
-# Thresholds were calibrated WITH the smoothing set below (ema, alpha 0.3). If smoothing changes, recalibrate.
+# Thresholds were calibrated WITH the smoothing set below (ema, alpha 0.3), on JOINED CALLS of about 22 windows from 14 validation speakers
+# (D4d, population model input). If smoothing or model input changes, recalibrate.
 # Values marked "design choice" are not calibrated on any data.
 #
 # Invariants that are enforced in CODE (typed action enums), not by this file:
@@ -33,13 +34,13 @@ operating_point:
   target_false_alarm_rate: 0.05   # spec: distress recall at a fixed 5% false-alarm rate (Round 1 abstract, Section 8)
 
 thresholds:                   # all REQUIRED (FSM refuses to start while null); distress_latch from validation only
-  caution_enter: 0.3722       # PROVISIONAL. 10% per-clip false-alarm row WITH EMA alpha 0.3, recall 0.781 (CI 0.689-0.867). Policy choice: most sensitive row.
-  distress_latch: 0.5053      # PROVISIONAL. 5% per-clip false-alarm row WITH EMA alpha 0.3, recall 0.704 (CI 0.547-0.800). Validation only.
+  caution_enter: 0.72         # PROVISIONAL, CALL-LEVEL. Keeps about 20% of neutral validation calls (about 22 windows) entering CAUTION; fear 86%, sad 93% enter CAUTION. EMA alpha 0.3, population input. 14 validation speakers, wide CIs.
+  distress_latch: 0.85        # PROVISIONAL, CALL-LEVEL. Keeps about 10% of neutral validation calls latched; fear 71%, sad 64% latch. EMA alpha 0.3, population input. The abstract's 5% per-CLIP operating point (0.5053 smoothed, recall 0.704) is reported in the evaluation; it does not transfer to long calls.
   min_confidence: 0.35        # DESIGN CHOICE, NOT CALIBRATED. About 2.5x chance for 7 states; below it -> safe branch.
 
 # Provenance of distress_latch, filled when a human copies the validated proposal in.
 threshold_provenance:
-  source_file: outputs/calibration_proposal.txt
+  source_file: outputs/joined_calibration_proposal.txt   # HUMAN: create by running scripts/calibrate_joined_calls.py and saving its output here
   chosen_on: validation       # must be: validation
   date: 2026-12-14
   reviewed_by: null           # HUMAN: type your initials here

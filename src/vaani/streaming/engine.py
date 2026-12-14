@@ -68,10 +68,13 @@ Model input (``model_input``, constructor argument; default ``"call_baseline"``)
   reliable (``baselining.min_voiced_s``), then the caller's own mean/std.
 - ``"population"`` (diagnostic): the model gets what training gives it: each window is
   baselined by a FRESH ``CallBaseline``, i.e. TRAIN population mean/std only (the training
-  feature provider's rule). The call baseline is then not updated or used at all: every feature
-  is on the population fallback, so there are no reason codes, ``top_deviations`` is empty and
-  the warm-up never completes. Smoothing, the audio-quality gate, the FSM, the freeze glue and
-  the audit log run exactly as in the default.
+  feature provider's rule). The call baseline is then not updated or used at all, and the
+  warm-up never completes. Reason codes (and ``top_deviations``) are computed from the model's
+  own population z-scores: every feature that is not missing, through the safety layer's
+  unchanged ``top_reasons`` (configured features, top_k, min_abs_z). They then describe
+  deviations from TYPICAL (training-population) speakers, not from this caller; the demo
+  adapter labels them so. Smoothing, the audio-quality gate, the FSM, the freeze glue and the
+  audit log run exactly as in the default.
 
 Latency: each update's processing time (``time.perf_counter``) is kept in memory for
 p50/p95 reporting (target < 500 ms, PROJECT_GUIDE Section 2 item 5). It is measurement only
@@ -497,6 +500,11 @@ class StreamingEngine:
         return self._baseline.frozen
 
     @property
+    def model_input(self) -> str:
+        """``"call_baseline"`` (default) or ``"population"`` (see the module docstring)."""
+        return self._model_input
+
+    @property
     def vulnerability_flag(self) -> bool:
         return self._vulnerable
 
@@ -762,9 +770,13 @@ class StreamingEngine:
         ))
         if tm is not None:
             _lap(tm, "safety", ts)
+        # Default: deviations from the caller's own baseline only (not on the population fallback).
+        # model_input "population": the model's own population z-scores (every feature is on the
+        # fallback by construction), so the reasons say what moved compared with typical speakers.
+        population = self._model_input == MODEL_INPUT_POPULATION
         deviations = {
             n: float(frame.z[i]) for i, n in enumerate(self._feature_names)
-            if not frame.missing[i] and not frame.fallback[i]
+            if not frame.missing[i] and (population or not frame.fallback[i])
         }
         return self._emit(KIND_WINDOW, t, decision, None, None, scores, smoothed, conf, deviations,
                           b_speech, a_speech, frozen, t0, closed, tm=tm, partial=partial)

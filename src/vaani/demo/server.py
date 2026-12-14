@@ -558,7 +558,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
                          "(measurement only; default on)")
     ap.add_argument("--model-input", choices=A.MODEL_INPUTS, default=A.MODEL_INPUT_CALL,
                     help="engine, DIAGNOSTIC: 'population' holds the model's eGeMAPS input on TRAIN population "
-                         "statistics (as in training; no reason codes). Default 'call_baseline' (unchanged)")
+                         "statistics (as in training; reasons compared with typical speakers). Default 'call_baseline' "
+                         "(unchanged)")
     ap.add_argument("--metadata", type=Path, help="metadata table for sentence ids (default "
                     "data/processed/metadata_labelled.csv)")
     ap.add_argument("--fixture-seed", type=int, default=0)
@@ -699,7 +700,7 @@ def build_session(args: argparse.Namespace, root: Path) -> tuple[Session, dict[s
 
 UNCALIBRATED_NOTE = "distress probability is UNCALIBRATED (no validation calibration yet, P4.8)"
 POPULATION_INPUT_NOTE = ("DIAGNOSTIC setting: the model input is held on TRAIN population statistics (no caller "
-                         "baseline), so there are no reason codes")
+                         "baseline); reason codes compare with typical speakers, not with this caller")
 
 
 def _engine_notes(args: argparse.Namespace) -> list[str]:

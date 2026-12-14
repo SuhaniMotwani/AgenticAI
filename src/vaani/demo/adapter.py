@@ -60,6 +60,7 @@ from vaani.streaming.checkpoint import CHECKPOINT_FORMAT, CheckpointError, Loade
 from vaani.streaming.engine import (
     KIND_WINDOW,
     MODEL_INPUT_CALL,
+    MODEL_INPUT_POPULATION,
     MODEL_INPUTS,
     EngineUpdate,
     StreamingEngine,
@@ -196,9 +197,27 @@ def _audit(e: AuditEntry) -> dict[str, Any]:
     return {k: list(v) if isinstance(v, tuple) else v for k, v in d.items()}
 
 
+POPULATION_NO_CHANGE = "no notable change compared with a typical speaker"
+POPULATION_REASON_LABEL = "compared with typical speakers"
+
+
+def reason_text_for(upd: EngineUpdate, model_input: str = MODEL_INPUT_CALL) -> str:
+    """The update's reason line. Default (caller baseline): the safety layer's own text, unchanged.
+    With the engine's ``model_input="population"`` the reason codes are deviations from TRAIN
+    population statistics, not from this caller, so the line says so: the same reason codes
+    (copied, never recomputed) labelled "compared with typical speakers", or
+    "no notable change compared with a typical speaker" when there is none."""
+    if model_input != MODEL_INPUT_POPULATION:
+        return upd.reason_text
+    if not upd.reasons:
+        return POPULATION_NO_CHANGE
+    return f"{', '.join(r.text for r in upd.reasons)} ({POPULATION_REASON_LABEL})"
+
+
 def update_to_dict(upd: EngineUpdate, ctx: ClipContext, *, new_audit: Sequence[AuditEntry],
                    window_audio: Any = None, deviations: Sequence[tuple[str, float]] | None = None,
-                   warmup_done: bool | None = None, window_start_s: float | None = None) -> dict[str, Any]:
+                   warmup_done: bool | None = None, window_start_s: float | None = None,
+                   model_input: str = MODEL_INPUT_CALL) -> dict[str, Any]:
     """One engine update -> one JSON-safe dict with exactly :data:`UPDATE_KEYS`.
 
     The safety fields are copied from ``upd.decision`` / ``upd.reasons`` / the audit entries.
@@ -208,6 +227,8 @@ def update_to_dict(upd: EngineUpdate, ctx: ClipContext, *, new_audit: Sequence[A
     ``final_partial_window`` is copied from the engine update (the end-of-stream window, scored
     padded to 3 s). ``window_start_s`` (given by :func:`run_engine_clip` for that window) is where
     its REAL samples start; otherwise the window start is ``t_s`` minus the window length.
+    ``model_input`` is the engine's setting (:func:`reason_text_for`); it changes ``reason_text``
+    only, and only for ``"population"``.
     """
     diag = getattr(upd, "diagnostics", None)
     timings = None
@@ -257,7 +278,7 @@ def update_to_dict(upd: EngineUpdate, ctx: ClipContext, *, new_audit: Sequence[A
         "safe_branch": bool(d.safe_branch),
         "safe_branch_reasons": list(d.safe_branch_reasons),
         "fsm_reason_codes": [r.text for r in upd.reasons],
-        "reason_text": upd.reason_text,
+        "reason_text": reason_text_for(upd, model_input),
         "audit_entries": [_audit(e) for e in new_audit],
         # ---- measurement / drawing
         "stage_timings_ms": timings,  # engine diagnostics only (measured stages only); else None
@@ -547,7 +568,8 @@ def run_engine_clip(engine: StreamingEngine, source: AudioSource, ctx: ClipConte
                 win = tap.window(end, span[1] - span[0])
         elif upd.kind == KIND_WINDOW:
             win = tap.window(end)
-        emit(update_to_dict(upd, ctx, new_audit=new, window_audio=win, window_start_s=start_s))
+        emit(update_to_dict(upd, ctx, new_audit=new, window_audio=win, window_start_s=start_s,
+                            model_input=getattr(engine, "model_input", MODEL_INPUT_CALL)))
         count += 1
 
     run_source(engine, tap, on_update, should_stop=should_stop)

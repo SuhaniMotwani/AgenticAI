@@ -26,7 +26,9 @@ import {
 import { readPalette } from "./js/patterns.js";
 import { drawPlane } from "./js/plane.js";
 import { drawRoll } from "./js/roll.js";
-import { auditTail, clipIds, createStore, ingest, isFinalAudit, reset, smoothedSeries } from "./js/store.js";
+import {
+  auditReasonText, auditTail, clipIds, createStore, ingest, isFinalAudit, reset, smoothedSeries,
+} from "./js/store.js";
 import { connect } from "./js/stream.js";
 
 const $ = (id) => document.getElementById(id);
@@ -166,7 +168,7 @@ function renderPanels() {
   renderRatchet($("ratchet"), $("latch-note"), u);
   renderStripAction($("strip-action"), $("s-action"), $("s-reasons"), u);
   renderDocket($("docket"), u);
-  renderAudit($("audit"), auditTail(clip, 6), (e) => isFinalAudit(clip, e));
+  renderAudit($("audit"), auditTail(clip, 6), (e) => isFinalAudit(clip, e), (e) => auditReasonText(clip, e));
   renderEthicsLive($("e-state"), $("e-reasons"), u);
   renderLegend($("legend"), u, pal, dpr());
   renderLegend($("legend-scope"), u, pal, dpr());

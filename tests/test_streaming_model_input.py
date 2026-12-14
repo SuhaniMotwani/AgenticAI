@@ -12,8 +12,10 @@ import numpy as np
 import pytest
 
 import test_streaming_engine as E
+from vaani.demo import adapter as A
 from vaani.features.baseline import CallBaseline
 from vaani.safety.actions import SafetyState, is_escalation
+from vaani.safety.reason_codes import NO_NOTABLE_CHANGE, ReasonCodeConfig, format_reasons, top_reasons
 from vaani.streaming.engine import MODEL_INPUT_CALL, MODEL_INPUT_POPULATION, MODEL_INPUTS, StreamingEngine
 from vaani.streaming.sources import ArraySource, run_source
 
@@ -25,9 +27,9 @@ def _call() -> np.ndarray:
 
 
 def _engine(model: E.FakeModel, *, safety: dict[str, Any] | None = None, diagnostics: bool = False,
-            **kw: Any) -> tuple[StreamingEngine, list[dict[str, float]]]:
+            script: list[dict[str, float]] | None = None, **kw: Any) -> tuple[StreamingEngine, list[dict[str, float]]]:
     feats: list[dict[str, float]] = []
-    inner = E.make_features(model.faults)
+    inner = E.make_features(model.faults, script)
 
     def features(x: np.ndarray, sr: int) -> dict[str, float]:
         f = inner(x, sr)
@@ -83,10 +85,82 @@ def test_population_input_is_trainings_fresh_baseline_on_every_window() -> None:
         want = np.clip((_vec(f) - E.POP.mean) / E.POP.std, -E.BASE_CFG.clip_z, E.BASE_CFG.clip_z)
         np.testing.assert_allclose(c["z"], want)
     scored = [u for u in ups if u.scored]
-    # every feature is on the population fallback: no reason codes, no deviations, no warm-up
-    assert all(u.reasons == () and u.diagnostics.top_deviations == () for u in scored)
+    # D4d: reason codes come from the model's own population z-scores (every non-missing feature),
+    # through the safety layer's unchanged top_reasons; top_deviations from the same values
+    rcfg = ReasonCodeConfig.from_dict(E.safety_cfg())
+    for u, c in zip(scored, model.calls):
+        devs = {n: float(c["z"][i]) for i, n in enumerate(E.POP.feature_names) if not c["missing"][i]}
+        assert u.reasons == top_reasons(devs, rcfg)
+        ranked = sorted(devs.items(), key=lambda kv: (-abs(kv[1]), kv[0]))
+        assert u.diagnostics.top_deviations == tuple(ranked[:5])
+    assert any(u.reasons for u in scored)
     assert all(u.diagnostics.baseline_warmup_done is False for u in ups)
     assert [u.failure for u in ups] == [u.failure for u in _default_updates()]  # same gating (VAD, quality)
+
+
+def test_default_reason_codes_still_use_only_caller_baseline_deviations() -> None:
+    model = E.FakeModel(E.Faults(), fn=lambda a, z: 0.1)
+    eng, feats = _engine(model, diagnostics=True)
+    ups = [u for u in run_source(eng, ArraySource(_call(), None, 37)).updates if u.scored]
+    rcfg = ReasonCodeConfig.from_dict(E.safety_cfg())
+    ref = CallBaseline(E.BASE_CFG, E.POP)  # NORMAL throughout: never frozen
+    saw_fallback = False
+    for u, f in zip(ups, feats):
+        fr = ref.update(_vec(f), True)
+        saw_fallback |= bool(fr.fallback.any())
+        devs = {n: float(fr.z[i]) for i, n in enumerate(E.POP.feature_names) if not fr.missing[i] and not fr.fallback[i]}
+        assert u.reasons == top_reasons(devs, rcfg)
+        assert u.reason_text == format_reasons(u.reasons)
+    assert saw_fallback  # the rule was exercised: fallback features gave no reasons
+
+
+def _adapter_updates(model_input: str, script: list[dict[str, float]] | None = None) -> tuple[list[Any], list[dict]]:
+    model = E.FakeModel(E.Faults(), fn=lambda a, z: 0.1)
+    eng, _ = _engine(model, model_input=model_input, script=script)
+    got: list[Any] = []
+    orig = eng.push
+
+    def push(*a: Any, **k: Any) -> Any:  # keep the EngineUpdates as well as the dicts
+        out = orig(*a, **k)
+        got.extend(out)
+        return out
+
+    eng.push = push  # type: ignore[method-assign]
+    names = model.state_names
+    ctx = A.ClipContext("a", A.SOURCE_ENGINE, "test", names, names, (), 3.0, None)
+    dicts: list[dict] = []
+    A.run_engine_clip(eng, ArraySource(_call(), None, 37), ctx, dicts.append, realtime=False)
+    return got, dicts
+
+
+def test_adapter_text_is_unchanged_for_the_caller_baseline_and_labelled_for_population() -> None:
+    ups, ds = _adapter_updates(MODEL_INPUT_CALL)
+    assert [d["reason_text"] for d in ds[:len(ups)]] == [u.reason_text for u in ups]  # the safety layer's text
+    assert any(d["reason_text"] == NO_NOTABLE_CHANGE for d in ds)
+    # bit-identical: naming the default changes no update dict (latency aside, it is wall-clock)
+    names = ("calm", "sad")
+    ctx = A.ClipContext("a", A.SOURCE_ENGINE, "test", names, names, (), 3.0, None)
+    for u in ups:
+        a = A.update_to_dict(u, ctx, new_audit=[])
+        b = A.update_to_dict(u, ctx, new_audit=[], model_input=MODEL_INPUT_CALL)
+        assert a == b
+
+    ups, ds = _adapter_updates(MODEL_INPUT_POPULATION)
+    with_reasons = [(u, d) for u, d in zip(ups, ds) if u.reasons]
+    assert with_reasons
+    for u, d in with_reasons:
+        assert d["fsm_reason_codes"] == [r.text for r in u.reasons]  # copied, never recomputed
+        assert d["reason_text"] == ", ".join(r.text for r in u.reasons) + " (compared with typical speakers)"
+    assert all(d["reason_text"] == A.POPULATION_NO_CHANGE for u, d in zip(ups, ds) if not u.reasons)
+
+
+def test_population_empty_case_says_typical_speaker_not_caller_baseline() -> None:
+    at_mean = [{"feat_loud": 10.0, "feat_voiced": 0.5}] * 40  # exactly the population means: z = 0
+    ups, ds = _adapter_updates(MODEL_INPUT_POPULATION, at_mean)
+    assert ups and all(u.reasons == () for u in ups)
+    assert all(d["reason_text"] == "no notable change compared with a typical speaker" for d in ds)
+    assert all(d["fsm_reason_codes"] == [] for d in ds)
+    assert all("caller baseline" not in d["reason_text"] for d in ds)
 
 
 def _default_updates() -> list[Any]:

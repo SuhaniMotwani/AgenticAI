@@ -5,9 +5,10 @@ Run everything from the repo root in PowerShell with the project `.venv`. Full d
 ## Warnings
 - **Never use `--no-realtime` on stage.** It plays the updates faster than real time, so the screen no longer shows what a live call would show.
 - **Never plug in a different checkpoint on the day.** Use only `models/checkpoints/run1b/seed_42`, the checkpoint that `configs/safety.yaml` was calibrated on and that the replay files were recorded with.
+- **Always start the engine with `--model-input population`.** The live thresholds (caution 0.72, latch 0.85, EMA alpha 0.3) were set for that input (ASSUMPTIONS A28). The engine's default (`call_baseline`) is not what they were set for.
 - **Keep a USB copy** of:
   - the checkpoint folder `models/checkpoints/run1b/seed_42`;
-  - the replay files `logs/demo_sessions/d4_call_c_sad.jsonl` and `d4_call_b_fear.jsonl`;
+  - the replay files `logs/demo_sessions/d4e_call_a_neutral.jsonl`, `d4e_call_b_fear.jsonl` and `d4e_call_c_sad.jsonl` (D4e: live thresholds, population input). Do not use the older `d4_*` recordings: they were made with the old thresholds;
   - `demo/calls/` and `demo/scenes.local.json`;
   - the Hugging Face cache folder holding `microsoft/wavlm-base-plus`.
 - None of these may be committed: they are all git-ignored.
@@ -20,29 +21,42 @@ Run everything from the repo root in PowerShell with the project `.venv`. Full d
    - run the step 2 command below;
    - the page must show updates, not "not in the local Hugging Face cache".
 3. Build the calls, if `demo/calls/` is empty:
-   - run `.venv\Scripts\python scripts\make_demo_call.py`;
+   - run `.venv\Scripts\python scripts\make_demo_call.py --val-speaker-number 14 --lead-sentences 4`;
    - add `--overwrite` to rebuild them;
-   - it prints the speaker, the sentence codes and the emotions; it writes three calls and `demo/scenes.local.json`.
+   - it prints the anonymous speaker number, the sentence codes and the emotions; it writes three calls and `demo/scenes.local.json`.
+   - **Demo speaker rule (D4e, fixed before the calls were built).** Use a VALIDATION speaker only, never a test speaker. For each speaker, take the median over their 3 neutral calls of each call's max smoothed distress (population input, alpha 0.3). Choose the speaker whose value is the median across the 14 speakers; with 14 the lower median is used. That is validation speaker 14 (value 0.580; the upper median would be speaker 3, 0.588). Print it with `scripts\calibrate_joined_calls.py <D4c results> --demo-speaker`.
+   - All three calls share the same 4 neutral lead-in sentences (10.7 s) and the same 4 target sentences. Only the target section's emotion differs.
 
 ## Start order on the day
 1. Close other heavy programs. Plug in the laptop's power (CPU speed matters). Turn off Wi-Fi if you want to (the demo is offline).
 2. Start the server:
-   `.venv\Scripts\python scripts\run_demo.py --source engine --audio demo\calls\call_a_neutral.wav --checkpoint models\checkpoints\run1b\seed_42 --error-page`
+   `.venv\Scripts\python scripts\run_demo.py --source engine --audio demo\calls\call_a_neutral.wav --checkpoint models\checkpoints\run1b\seed_42 --model-input population --error-page`
    - The model takes about 10 s to load.
    - The console prints `scenes: demo/scenes.local.json` and the URL.
 3. Open `http://127.0.0.1:8765/` in Chrome with hardware acceleration on, and press **F** for full screen.
 4. **Dry run.** Play call-a once all the way through before the audience arrives. The first update of a fresh server can take about 1 s; later updates take about 0.24 s (p50) to 0.33 s (p95).
 5. On stage, use **N / P** to step through call-a (neutral), call-b (fear) and call-c (sad). **R** restarts the current call. **Space** pauses the display.
 
-## What to expect (real engine, not tuned; see ASSUMPTIONS A27)
-- **Current calls (D4b build: 5-sentence neutral lead-in, 14.5 s; target section from 14.5 s):**
-  - All three calls enter CAUTION at 8 s and DISTRESS_LATCH at 9 s, while the speaker is still **neutral**. They then go to HANDOFF.
-  - So these calls do **not** show a difference between neutral, fear and sad. Do not present them as if they do.
-- **Replay files (D4 build: 4-sentence lead-in, 11.3 s):** all three calls were in CAUTION from 3 s.
-  - The sad call latched at 13 s and handed off at 18 s.
-  - The fear call never latched; neutral never latched.
-- If you show either one, say plainly: "the thresholds were set on short single clips. On joined calls the engine can flag neutral speech; this is a known limitation."
+## What to expect (real engine in real time, D4e, live thresholds, population input; not tuned)
+The target section starts at 10.7 s.
+- **call-a (neutral):** NORMAL and CONTINUE throughout. Max smoothed distress 0.580. No latch, no handoff.
+- **call-b (fear):** CAUTION and SLOW_EMPATHISE at 15 s, DISTRESS_LATCH at 17 s, HANDOFF and HAND_OFF at 22 s. After the latch the only actions are SLOW_EMPATHISE and HAND_OFF.
+- **call-c (sad):** CAUTION and SLOW_EMPATHISE from 15 s to the end. Max 0.833, just below the 0.85 latch, so **no latch**. Say so plainly: "this sad call stays in CAUTION; it did not reach the latch value".
+- The reason line (action card and audit trail) reads "... (compared with typical speakers)". Say: "these are compared with typical speakers, not with this caller, and can reflect the speaker's normal voice".
 - At the end of each call a dashed mark shows "final partial window (padded to 3 s)".
+- These are three calls of one validation speaker, chosen by the rule above, not picked for the result. Held-out numbers: see "Held-out check" below.
+
+## Held-out check (TEST split, run once, nothing was tuned on it; D4e)
+13 test speakers, 3 neutral, 1 fear and 1 sad joined call each, live thresholds, population input. Speaker-level bootstrap 95% CIs. PROVISIONAL: acted speech, few speakers, joined calls.
+
+| Calls | Entered CAUTION or above | Latched | Median time from target start to latch |
+|---|---|---|---|
+| neutral (39) | 43.6% [20.5, 66.7] | 10.3% [0.0, 25.6] | — |
+| fear (13) | 84.6% [61.5, 100] | 69.2% [46.2, 92.3] | +5.3 s (1 call latched before the target) |
+| sad (13) | 92.3% [76.9, 100] | 76.9% [53.8, 100] | +5.4 s (1 call latched before the target) |
+
+- The latch rate on neutral calls held at about 10%, as on validation.
+- CAUTION on neutral calls was about twice the validation figure (about 20%). Say this if asked.
 
 ## If X fails: what to do and say
 | What you see | Do | Say |
@@ -57,8 +71,8 @@ Run everything from the repo root in PowerShell with the project `.venv`. Full d
 
 ## Fallbacks, in this order
 1. **Replay the recorded real-engine session** (no model, so it starts instantly; it is paced in real time):
-   `.venv\Scripts\python scripts\run_demo.py --source replay --session logs\demo_sessions\d4_call_c_sad.jsonl`
-   - Use `d4_call_b_fear.jsonl` for the fear call.
+   `.venv\Scripts\python scripts\run_demo.py --source replay --session logs\demo_sessions\d4e_call_b_fear.jsonl`
+   - Use `d4e_call_a_neutral.jsonl` or `d4e_call_c_sad.jsonl` for the other two calls.
    - The stamp reads "REPLAY · recorded engine session"; the states shown are the recorded ones. Say "this is a recording of the real engine".
 2. **The SAMPLE fixture:** `.venv\Scripts\python scripts\run_demo.py --source fixture`. It shows a **SAMPLE DATA** banner and is not model output: say so.
 3. **Screenshots or slides.**

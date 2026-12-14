@@ -2,7 +2,7 @@
 // received fsm_state / action / reason codes / audit entries as they arrived; nothing here
 // computes a state or an action. textContent only (never innerHTML with received text).
 
-import { deviationNote, deviationRows, FINAL_PARTIAL_TEXT, fmt, isNum, NA, scopeRows } from "./format.js";
+import { deviationNote, deviationRows, FINAL_PARTIAL_TEXT, fmt, isNum, NA, reasonLine, scopeRows } from "./format.js";
 import { paintMark, stateStyle } from "./patterns.js";
 
 // the four stations, lowest to highest (display order only)
@@ -59,6 +59,8 @@ export function renderDocket(root, u) {
   if (!codes) ul.append(el("li", NA));
   else if (codes.length === 0) ul.append(el("li", "none received"));
   else for (const c of codes) ul.append(el("li", String(c), { class: "verbatim" }));
+  const line = q("#d-reason-text");
+  if (line) line.textContent = u ? reasonLine(u) : NA;  // the received reason_text, verbatim
 }
 
 // The safety strip's action and reason codes (section 1): the same received fields as the
@@ -142,7 +144,9 @@ export function renderLimits(ul, meta) {
 
 // newest entry first, so a short screen clips the oldest rows, never the newest.
 // isFinal(entry): the entry arrived with the final partial window (marked in its reasons cell).
-export function renderAudit(tbody, entries, isFinal = () => false) {
+// reasonTextOf(entry): the received reason_text of the update that carried the entry (or null),
+// shown verbatim under the entry's own reason codes.
+export function renderAudit(tbody, entries, isFinal = () => false, reasonTextOf = () => null) {
   tbody.replaceChildren();
   entries = entries.slice().reverse();
   if (!entries.length) {
@@ -157,7 +161,12 @@ export function renderAudit(tbody, entries, isFinal = () => false) {
     const reasons = Array.isArray(e.reason_codes) && e.reason_codes.length
       ? e.reason_codes.map((r) => (typeof r === "string" ? r : r && r.text != null ? r.text : JSON.stringify(r))).join("; ")
       : "none";
-    const reasonCell = el("td", reasons, { class: "reasons", title: reasons });
+    const rt = reasonTextOf(e);
+    const reasonCell = el("td", reasons, { class: "reasons", title: typeof rt === "string" ? `${reasons} | ${rt}` : reasons });
+    if (typeof rt === "string" && rt.length) {
+      tr.dataset.reasonText = "true";
+      reasonCell.append(el("span", rt, { class: "rtext" }));
+    }
     if (isFinal(e)) {
       tr.dataset.finalPartial = "true";
       reasonCell.append(el("span", FINAL_PARTIAL_TEXT, { class: "fpw" }));

@@ -1,4 +1,9 @@
-"""Build the matched-text demo calls from public CREMA-D clips of ONE TEST-split speaker (D4, D4b, D4c).
+"""Build the matched-text demo calls from public CREMA-D clips of ONE VALIDATION-split speaker (D4-D4e).
+
+D4e: demo clips are chosen on VALIDATION data only (the TEST split is never used for the demo).
+The speaker is given as an anonymous number (--val-speaker-number N: the N-th validation speaker
+in id order among those in no train split, the same numbering as scripts/diagnose_demo_calls.py's
+V01..V14 labels); only that number is printed, never the dataset's speaker id.
 
 Each call = a neutral lead-in (the within-call baseline's warm-up), then a target section of 4
 sentences, with 0.5 s gaps between sentences:
@@ -25,8 +30,8 @@ offline diagnostic (scripts/diagnose_demo_calls.py) build identical calls for th
 (tested). The speaker itself is drawn with --seed when --speaker is not given.
 
 The three calls share the SAME speaker, the SAME lead-in clips and EXACTLY the same 4 target
-sentences; only the target section's emotion differs. Only clips of the TEST split are used, and
-the speaker is checked to appear in no train or validation split. Clips are used as recorded
+sentences; only the target section's emotion differs. Only clips of the VALIDATION split are used,
+and the speaker is checked to appear in no train split. Clips are used as recorded
 (no editing, no resampling: CREMA-D is 16 kHz); only "Unspecified" intensity clips are used.
 
 The 0.5 s gaps are synthetic comfort noise at about -80 dBFS (seeded), not exact digital zeros:
@@ -35,9 +40,10 @@ gap noise is the same in every call, so the lead-in (clips and gaps) is bit-iden
 
 Writes demo/calls/call_{a_neutral,b_fear,c_sad}.wav (git-ignored) and, unless --no-scenes,
 demo/scenes.local.json (git-ignored; demo/scenes.json is never touched) with one engine scene
-per call. Prints the speaker, sentence codes and emotions; never a file path.
+per call. Prints the anonymous speaker number, sentence codes and emotions; never a file path or
+a speaker id.
 
-    .venv\\Scripts\\python scripts\\make_demo_call.py [--speaker cremad:NNNN] [--seed 1234]
+    .venv\\Scripts\\python scripts\\make_demo_call.py --val-speaker-number N [--seed 1234]
         [--lead-sentences N | --min-lead-voiced-s S] [--overwrite] [--no-scenes]
 """
 
@@ -285,9 +291,18 @@ def speaker_clips(inp: Inputs, spk: str) -> dict[str, dict[str, dict[str, str]]]
     return eligible([r for r in inp.meta if r["speaker_id"] == spk])
 
 
+def speaker_pool(inp: Inputs) -> list[str]:
+    """The split's speakers that appear in no other split that must stay apart, in id order.
+    Speaker number N (1-based) is pool[N - 1] here and in scripts/diagnose_demo_calls.py."""
+    return [s for s in inp.speakers if s not in inp.seen_elsewhere]
+
+
 def main(argv: Sequence[str] | None = None, root: Path = ROOT) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--speaker", help="a TEST-split CREMA-D speaker id (default: chosen with --seed)")
+    who = ap.add_mutually_exclusive_group()
+    who.add_argument("--val-speaker-number", type=int,
+                     help="the N-th VALIDATION speaker (1-based, id order; the V01.. numbering of the diagnostic)")
+    who.add_argument("--speaker", help="a VALIDATION-split CREMA-D speaker id (default: chosen with --seed)")
     ap.add_argument("--seed", type=int, default=1234)
     lead = ap.add_mutually_exclusive_group()
     lead.add_argument("--min-lead-voiced-s", type=float, default=MIN_LEAD_VOICED_S,
@@ -297,16 +312,23 @@ def main(argv: Sequence[str] | None = None, root: Path = ROOT) -> int:
     ap.add_argument("--no-scenes", action="store_true", help="do not write demo/scenes.local.json")
     args = ap.parse_args(argv)
     try:
-        inp = read_inputs("test", root)
+        inp = read_inputs("val", root)
         rule = window_rule(root)
-        order = ([args.speaker] if args.speaker else
-                 [inp.speakers[i] for i in np.random.default_rng(args.seed).permutation(len(inp.speakers))])
+        pool = speaker_pool(inp)
+        if args.val_speaker_number is not None:
+            if not 1 <= args.val_speaker_number <= len(pool):
+                raise BuildError(f"--val-speaker-number must be 1..{len(pool)}")
+            order = [pool[args.val_speaker_number - 1]]
+        elif args.speaker:
+            if args.speaker not in inp.speakers:
+                raise BuildError("that speaker is not a VALIDATION-split speaker")
+            if args.speaker in inp.seen_elsewhere:
+                raise BuildError("that speaker also appears in a train split; refusing")
+            order = [args.speaker]
+        else:
+            order = [pool[i] for i in np.random.default_rng(args.seed).permutation(len(pool))]
         built = None
         for spk in order:
-            if spk not in inp.speakers:
-                raise BuildError(f"{spk} is not a TEST-split speaker")
-            if spk in inp.seen_elsewhere:
-                raise BuildError(f"{spk} also appears in a train or validation split; refusing")
             built = build_calls(spk, speaker_clips(inp, spk), inp.raw_root, args.seed, rule,
                                 args.min_lead_voiced_s, args.lead_sentences)
             if built is not None:
@@ -314,7 +336,8 @@ def main(argv: Sequence[str] | None = None, root: Path = ROOT) -> int:
         if built is None:
             want = (f"{args.lead_sentences} lead-in sentences" if args.lead_sentences is not None
                     else f"a neutral lead-in of {args.min_lead_voiced_s:g} voiced seconds")
-            raise BuildError(f"no TEST-split speaker has {N_TARGET} clean sentences in NEU, FEA and SAD plus {want}")
+            raise BuildError(f"no chosen VALIDATION speaker has {N_TARGET} clean sentences in NEU, FEA and SAD "
+                             f"plus {want}")
 
         out_dir = root / "demo" / "calls"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -325,7 +348,8 @@ def main(argv: Sequence[str] | None = None, root: Path = ROOT) -> int:
             raise BuildError("demo calls or demo/scenes.local.json already exist; rerun with --overwrite")
 
         lead_s = built.lead_samples / SR
-        print(f"speaker: {built.speaker} (TEST split only; in no train/validation split)")
+        print(f"speaker: V{pool.index(built.speaker) + 1:02d} (validation speaker {pool.index(built.speaker) + 1} "
+              f"of {len(pool)}, id order; VALIDATION split only, in no train split)")
         print(f"lead-in (all calls, {len(built.lead)} sentences, {lead_s:.1f} s): "
               f"{', '.join(s.split(':')[1] for s in built.lead)} [neutral]")
         print(f"lead-in voiced: {built.lead_voiced_windows} voiced windows = "

@@ -20,6 +20,7 @@ function ensureClip(store, id, info) {
     c = {
       id, updates: [], audit: [], last: null, lastWindowT: null, peakMax: 0,
       finalAudit: new WeakSet(),  // audit entries that arrived with a final partial window
+      reasonText: new WeakMap(),  // audit entry -> the reason_text of the update that carried it
       sentenceId: info ? info.sentence_id ?? null : null,
     };
     store.clips.set(id, c);
@@ -51,6 +52,7 @@ export function ingest(store, u) {
     for (const e of u.audit_entries) {
       c.audit.push(e);
       if (isFinalPartial(u) && e && typeof e === "object") c.finalAudit.add(e);
+      if (e && typeof e === "object" && typeof u.reason_text === "string") c.reasonText.set(e, u.reason_text);
     }
     if (c.audit.length > KEEP_AUDIT) c.audit.splice(0, c.audit.length - KEEP_AUDIT);
   }
@@ -79,6 +81,13 @@ export function auditTail(clip, n = 6) {
 // true if this received audit entry arrived with the clip's final partial window
 export function isFinalAudit(clip, entry) {
   return Boolean(clip && entry && typeof entry === "object" && clip.finalAudit.has(entry));
+}
+
+// the received reason_text of the update that carried this audit entry, or null
+export function auditReasonText(clip, entry) {
+  if (!clip || !entry || typeof entry !== "object") return null;
+  const t = clip.reasonText.get(entry);
+  return typeof t === "string" && t.length ? t : null;
 }
 
 // received smoothed distress of one clip as [{t, v}] (v null when the update had none)

@@ -88,7 +88,7 @@ def run(args: argparse.Namespace) -> int:
         plan: list[tuple[str, str, str, M.Built]] = []
         for split in args.splits:
             inp = M.read_inputs(split)
-            pool = [s for s in inp.speakers if s not in inp.seen_elsewhere]
+            pool = M.speaker_pool(inp)
             skipped = 0
             for i, spk in enumerate(pool, 1):
                 b = M.build_calls(spk, M.speaker_clips(inp, spk), inp.raw_root, args.seed, rule,
@@ -124,6 +124,8 @@ def run(args: argparse.Namespace) -> int:
     args.out.write_text(json.dumps({"checkpoint_id": loaded.checkpoint_id, "seed": args.seed, "rows": rows},
                                    indent=1) + "\n", encoding="utf-8")
     print(f"wrote {len(rows)} call results to the --out file (local; keep it out of git)")
+    if args.heldout:
+        heldout(rows, args.seed)
     return 0
 
 
@@ -203,6 +205,50 @@ def operating_points(rows: list[dict[str, Any]], seed: int) -> None:
               f"{shares['sad']:.1%} (95% CI {ci(bs)})")
 
 
+HELDOUT_BANNER = "TEST, run once, nothing was tuned on this"
+
+
+def heldout(rows: list[dict[str, Any]], seed: int = 1234, n_boot: int = BOOT) -> dict[str, Any]:
+    """The held-out call-level table (D4e), fixed before the TEST run: per call type, the share of
+    calls that entered CAUTION (or above) and that latched, with speaker-level bootstrap 95% CIs;
+    for fear and sad, the median time from target-section start to the latch and how many latched
+    in a window ending at or before the target start."""
+    rs = [r for r in rows if r["split"] == "test"]
+    spk = sorted({r["speaker_label"] for r in rs})
+    rng = np.random.default_rng(seed)
+    boots = [[spk[i] for i in rng.choice(len(spk), len(spk), replace=True)] for _ in range(n_boot)]
+    by = {(s, k): [r for r in rs if r["speaker_label"] == s and r["kind"] == k]
+          for s in spk for k in ("neutral", "fear", "sad")}
+
+    def share(kind: str, key: str, sp: Sequence[str]) -> float:
+        xs = [r[key] is not None for s in sp for r in by[(s, kind)]]
+        return float(np.mean(xs)) if xs else float("nan")
+
+    print(f"\n== {HELDOUT_BANNER}")
+    print(f"{len(spk)} TEST speakers, {len(rs)} calls; live thresholds from configs/safety.yaml; model input: "
+          f"{', '.join(sorted({r['setting'] for r in rs}))}")
+    out: dict[str, Any] = {}
+    for kind in ("neutral", "fear", "sad"):
+        n = sum(len(by[(s, kind)]) for s in spk)
+        parts = []
+        for key, name in (("first_caution_s", "CAUTION or above"), ("first_latch_s", "latched")):
+            p = share(kind, key, spk)
+            b = [share(kind, key, sp) for sp in boots]
+            lo, hi = np.percentile(b, [2.5, 97.5])
+            out[(kind, key)] = (p, lo, hi)
+            parts.append(f"{name} {p:.1%} [{lo:.1%}, {hi:.1%}]")
+        line = f"{kind:7} (n={n}): " + "; ".join(parts)
+        if kind != "neutral":
+            lt = [r["latch_from_target_s"] for s in spk for r in by[(s, kind)] if r["latch_from_target_s"] is not None]
+            med = f"{np.median(lt):+.1f} s" if lt else "-"
+            line += f"; median time from target start to latch {med}; latched before the target {sum(x <= 0 for x in lt)}"
+            out[(kind, "median_latch_s")] = float(np.median(lt)) if lt else None
+        print(line)
+    print("PROVISIONAL: acted speech (CREMA-D), 13 speakers, joined calls of about 22 windows; CIs are speaker-level "
+          "bootstrap (seed 1234, 2000 resamples).")
+    return out
+
+
 def analyse(args: argparse.Namespace) -> int:
     rows: list[dict[str, Any]] = []
     for p in args.from_json:
@@ -221,7 +267,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=ROOT / "outputs" / "d4c" / "diagnostic.json",
                     help="results JSON (local; default under outputs/, git-ignored)")
     ap.add_argument("--from-json", nargs="+", help="analysis only: print tables from earlier --out files")
+    ap.add_argument("--heldout", action="store_true",
+                    help="D4e: the one held-out TEST check (needs --splits test and one --settings value); run ONCE")
     args = ap.parse_args(argv)
+    if args.heldout and (args.from_json or args.splits != ["test"] or len(args.settings) != 1):
+        ap.error("--heldout runs the TEST split once, under one setting: --splits test --settings <one>")
     return analyse(args) if args.from_json else run(args)
 
 

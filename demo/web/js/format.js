@@ -18,6 +18,12 @@ export function isFinalPartial(u) {
   return Boolean(u) && u.final_partial_window === true;
 }
 
+// The received reason line (reason_text) exactly as received: the safety layer's text, or in the
+// engine's population mode "... (compared with typical speakers)"; n/a when absent.
+export function reasonLine(u) {
+  return u && typeof u.reason_text === "string" && u.reason_text.length ? u.reason_text : NA;
+}
+
 // 0.712 -> "0.71"; null -> "n/a"; 0 -> "0.00" (a real zero stays a zero)
 export function fmt(v, digits = 2) {
   return isNum(v) ? v.toFixed(digits) : NA;

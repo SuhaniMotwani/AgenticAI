@@ -881,6 +881,63 @@ check("fpw no mark off screen or when unknown", nOff === 0 && nOld === 0 && text
 // a source that did not start (--error-page): no stamp claims a running or recorded source
 const sErr = F.sourceStamp({ mode: "error", sample: false, banner: null, clips: [] }, null);
 check("stamp error source", sErr.text === "source: not started" && sErr.kind === "wait" && !/LIVE|REAL MODEL|REPLAY/.test(sErr.text));
+// ---------------------------------------------------------------- D4e: reason line (reason_text) shown verbatim
+const POP_TEXT = "pitch up, loudness down (compared with typical speakers)";
+const POP_NONE = "no notable change compared with a typical speaker";
+check("reason line verbatim", F.reasonLine({ reason_text: POP_TEXT }) === POP_TEXT
+  && F.reasonLine({ reason_text: "no notable change from caller baseline" }) === "no notable change from caller baseline"
+  && F.reasonLine({ reason_text: "" }) === "n/a" && F.reasonLine({ reason_text: null }) === "n/a"
+  && F.reasonLine({}) === "n/a" && F.reasonLine(null) === "n/a" && F.reasonLine({ reason_text: 3 }) === "n/a");
+check("fixture reason line is its reason_text", data.updates.every((u) => F.reasonLine(u) === u.reason_text));
+const s5 = St.createStore();
+const e1 = { seq: 0, t_s: 3, state: "S1", action: "A1", reason_codes: ["pitch up"] };
+const e2 = { seq: 1, t_s: 4, state: "S2", action: "A2", reason_codes: [] };
+const e3 = { seq: 2, t_s: 5, state: "S3", action: "A3", reason_codes: [] };
+St.ingest(s5, { ...last, t_s: 3, audit_entries: [e1], reason_text: POP_TEXT });
+St.ingest(s5, { ...last, t_s: 4, audit_entries: [e2], reason_text: POP_NONE });
+St.ingest(s5, { ...last, t_s: 5, audit_entries: [e3], reason_text: null });
+const c5 = s5.clips.get("a");
+check("audit entry keeps its update's reason line", St.auditReasonText(c5, e1) === POP_TEXT
+  && St.auditReasonText(c5, e2) === POP_NONE && St.auditReasonText(c5, e3) === null
+  && St.auditReasonText(null, e1) === null && St.auditReasonText(c5, { seq: 9 }) === null
+  && JSON.stringify(c5.updates.map((x) => x.u.reason_text)) === JSON.stringify([POP_TEXT, POP_NONE, null]));
+// panels with a minimal fake DOM (textContent only, as the page)
+class FakeEl {
+  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.dataset = {}; this.textContent = ""; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  append(...c) { this.children.push(...c); }
+  replaceChildren(...c) { this.children = [...c]; }
+  all() { return [this, ...this.children.flatMap((c) => c.all())]; }
+}
+globalThis.document = { createElement: (t) => new FakeEl(t) };
+const Pn = await load("panels.js");
+const tbody = new FakeEl("tbody");
+Pn.renderAudit(tbody, [e1, e2, e3], () => false, (e) => St.auditReasonText(c5, e));
+const cells = tbody.children.map((tr) => tr.children[5]);  // newest first: e3, e2, e1
+const spans = (td) => td.children.filter((s) => s.attrs.class === "rtext").map((s) => s.textContent);
+check("audit shows the reason line under the codes", cells.length === 3
+  && JSON.stringify(spans(cells[2])) === JSON.stringify([POP_TEXT]) && cells[2].textContent === "pitch up"
+  && JSON.stringify(spans(cells[1])) === JSON.stringify([POP_NONE]) && cells[1].textContent === "none"
+  && spans(cells[0]).length === 0 && tbody.children[2].dataset.reasonText === "true"
+  && tbody.children[0].dataset.reasonText === undefined);
+const tb2 = new FakeEl("tbody");
+Pn.renderAudit(tb2, [e1]);  // the old call without a reason-line lookup still works, unchanged
+check("audit without lookup unchanged", tb2.children[0].children[5].children.length === 0
+  && tb2.children[0].children[5].textContent === "pitch up");
+const ids = Object.fromEntries(["#d-action", "#d-state", "#d-alert", "#d-conf", "#d-safe", "#d-reasons", "#d-reason-text"]
+  .map((k) => [k, new FakeEl("x")]));
+const droot = { dataset: {}, querySelector: (k) => ids[k] ?? null };
+Pn.renderDocket(droot, { ...last, reason_text: POP_TEXT, fsm_reason_codes: ["pitch up", "loudness down"] });
+check("docket shows the reason line verbatim", ids["#d-reason-text"].textContent === POP_TEXT
+  && ids["#d-reasons"].children.map((c) => c.textContent).join("|") === "pitch up|loudness down");
+Pn.renderDocket(droot, null);
+const n0 = ids["#d-reason-text"].textContent;
+Pn.renderDocket(droot, { ...last, reason_text: POP_NONE, fsm_reason_codes: [] });
+check("docket empty and missing", n0 === "n/a" && ids["#d-reason-text"].textContent === POP_NONE
+  && ids["#d-reasons"].children[0].textContent === "none received");
+delete ids["#d-reason-text"];
+Pn.renderDocket(droot, last);  // a page without the element (older index.html) does not break
+check("docket without the element", ids["#d-action"].textContent === last.action);
 console.log(JSON.stringify(out));
 """
 
@@ -900,7 +957,10 @@ def test_pure_modules_on_the_sample_fixture(tmp_path: Path) -> None:
     assert r.returncode == 0, r.stderr
     results = json.loads(r.stdout.strip().splitlines()[-1])
     failed = [k for k, ok in results.items() if not ok]
-    assert len(results) >= 55 and not failed, failed
+    assert len(results) >= 63 and not failed, failed
+    for name in ("reason line verbatim", "audit entry keeps its update's reason line",
+                 "audit shows the reason line under the codes", "docket shows the reason line verbatim"):
+        assert results.get(name) is True, name
 
 
 # ============================================================================ server: ?source=fixture
