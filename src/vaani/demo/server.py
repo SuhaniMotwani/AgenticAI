@@ -25,6 +25,14 @@ needs a server started with --source engine (the checkpoint it loaded; never --l
 files are named relative to the file's "audio_root" folder, which stays empty in the committed
 file (a presenter sets it locally); absolute paths and ".." are refused.
 
+When the git-ignored demo/scenes.local.json exists (scripts/make_demo_call.py writes it), it is
+read instead of demo/scenes.json, which stays unchanged.
+
+``--error-page``: when the source cannot start (missing or corrupt audio, missing checkpoint,
+WavLM not in the local cache, no microphone, ...), the server still serves the page, whose
+session (mode "error") has no update at all and reports the one-line reason, with every path
+replaced by its file name. The exit code is then 2 when the server is stopped.
+
 Bound to 127.0.0.1 only (there is no host option). The server makes no outbound network call.
 Run it with scripts/run_demo.py (``main`` below).
 """
@@ -548,6 +556,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     ap.add_argument("--diagnostics", action=argparse.BooleanOptionalAction, default=True,
                     help="engine: per-stage timings, baseline warm-up and top deviations on every update "
                          "(measurement only; default on)")
+    ap.add_argument("--model-input", choices=A.MODEL_INPUTS, default=A.MODEL_INPUT_CALL,
+                    help="engine, DIAGNOSTIC: 'population' holds the model's eGeMAPS input on TRAIN population "
+                         "statistics (as in training; no reason codes). Default 'call_baseline' (unchanged)")
     ap.add_argument("--metadata", type=Path, help="metadata table for sentence ids (default "
                     "data/processed/metadata_labelled.csv)")
     ap.add_argument("--fixture-seed", type=int, default=0)
@@ -555,8 +566,41 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     ap.add_argument("--fixture-pair", action="store_true", help="fixture: two SAMPLE clips side by side")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--autostart", action="store_true", help="start the session now, not on the first page connect")
+    ap.add_argument("--error-page", action="store_true",
+                    help="if the source cannot start (missing file, bad checkpoint, no microphone, ...), keep "
+                         "serving the page with that one-line message instead of exiting (exit code 2 on Ctrl+C)")
     ap.add_argument("--configs-dir", type=Path, help=argparse.SUPPRESS)
     return ap.parse_args(argv)
+
+
+def scenes_file(root: Path) -> Path:
+    """demo/scenes.local.json (a presenter's own scene list, git-ignored) when it exists, else
+    demo/scenes.json (committed; stays unchanged)."""
+    local = Path(root) / "demo" / "scenes.local.json"
+    return local if local.is_file() else Path(root) / "demo" / "scenes.json"
+
+
+def page_message(message: str, paths: Sequence[Path | None]) -> str:
+    """The startup error as shown on the page: every given path is replaced by its file name, and
+    anything still looking like an absolute path is hidden (the page never shows local paths)."""
+    out = str(message)
+    for p in sorted({q for q in paths if q is not None}, key=lambda q: -len(str(q))):
+        for form in {str(p), str(Path(p).resolve()), Path(p).as_posix()}:
+            if form and form not in (".", ""):
+                out = out.replace(form, Path(p).name or "(folder)")
+    # fallback for a path that was not given on the command line (e.g. one inside a config)
+    out = re.sub(r"(?:[A-Za-z]:[\\/]|\\\\)\S*|\S*\\\S*|(?<!\S)/\S*/\S*", "(path hidden)", out)
+    return re.sub(r"\(path hidden\)(?:\s*\(path hidden\))+", "(path hidden)", out)
+
+
+def error_session(message: str) -> Session:
+    """A session that only reports why the source could not start (no updates, no state, no action)."""
+    info = SessionInfo("error", None, restartable=False, notes=[message])
+
+    def producer(emit: Emit, stop: Callable[[], bool]) -> None:
+        raise A.DemoError(message)
+
+    return Session(info, producer)
 
 
 def _check_live() -> None:
@@ -643,16 +687,26 @@ def build_session(args: argparse.Namespace, root: Path) -> tuple[Session, dict[s
     window_s = float(cfgs["model"]["window"]["length_s"])
     ctx = A.ClipContext("a", A.SOURCE_ENGINE, loaded.checkpoint_id, names, covered, uncovered, window_s, None)
     info = SessionInfo("engine", None, [{"clip": "a", "sentence_id": None, "checkpoint_id": loaded.checkpoint_id}],
-                       live=True, restartable=False, notes=[UNCALIBRATED_NOTE], warmup_voiced_s=_warmup_s(cfgs))
+                       live=True, restartable=False, notes=_engine_notes(args), warmup_voiced_s=_warmup_s(cfgs))
 
     def producer(emit: Emit, stop: Callable[[], bool]) -> None:
-        _run_live(cfgs, loaded.model, root, ctx, emit, stop, diagnostics=args.diagnostics)
+        _run_live(cfgs, loaded.model, root, ctx, emit, stop, diagnostics=args.diagnostics,
+                  model_input=args.model_input)
 
     header.update(banner=None, clips=["a"], checkpoint_id=loaded.checkpoint_id)
     return Session(info, producer), header
 
 
 UNCALIBRATED_NOTE = "distress probability is UNCALIBRATED (no validation calibration yet, P4.8)"
+POPULATION_INPUT_NOTE = ("DIAGNOSTIC setting: the model input is held on TRAIN population statistics (no caller "
+                         "baseline), so there are no reason codes")
+
+
+def _engine_notes(args: argparse.Namespace) -> list[str]:
+    notes = [UNCALIBRATED_NOTE]
+    if getattr(args, "model_input", A.MODEL_INPUT_CALL) != A.MODEL_INPUT_CALL:
+        notes.append(POPULATION_INPUT_NOTE)
+    return notes
 
 
 def _warmup_s(cfgs: Mapping[str, Any]) -> float | None:
@@ -704,7 +758,7 @@ def _engine_files_session(cfgs: Mapping[str, Any], loaded: Any, root: Path, clip
     clips = list(audio)
     ctxs = {c: A.ClipContext(c, A.SOURCE_ENGINE, loaded.checkpoint_id, names, covered, uncovered, window_s,
                              sids.get(c)) for c in clips}
-    notes = [UNCALIBRATED_NOTE]
+    notes = _engine_notes(args)
     if len(clips) == 2 and not (sids.get("a") and sids.get("b")):
         notes.append("sentence id not found in the metadata table for at least one clip")
     info = SessionInfo("engine", None, [{"clip": c, "sentence_id": sids.get(c), "checkpoint_id": loaded.checkpoint_id}
@@ -717,7 +771,8 @@ def _engine_files_session(cfgs: Mapping[str, Any], loaded: Any, root: Path, clip
         def one(c: str) -> None:
             try:
                 # a fresh engine (and call state) per clip, always on configs/safety.yaml
-                eng = A.new_engine(cfgs, loaded.model, root, diagnostics=args.diagnostics)
+                eng = A.new_engine(cfgs, loaded.model, root, diagnostics=args.diagnostics,
+                                   model_input=getattr(args, "model_input", A.MODEL_INPUT_CALL))
                 b, ag = audio[c]
                 A.run_engine_clip(eng, A.file_source(b, ag, sr), ctxs[c], emit, realtime=args.realtime,
                                   should_stop=stop)
@@ -736,37 +791,66 @@ def _engine_files_session(cfgs: Mapping[str, Any], loaded: Any, root: Path, clip
 
 
 def _run_live(cfgs: Mapping[str, Any], model: Any, root: Path, ctx: A.ClipContext, emit: Emit,
-              stop: Callable[[], bool], *, diagnostics: bool = True) -> None:
+              stop: Callable[[], bool], *, diagnostics: bool = True,
+              model_input: str = A.MODEL_INPUT_CALL) -> None:
     import sounddevice
 
     from vaani.streaming.mic_runner import StreamSource
 
-    eng = A.new_engine(cfgs, model, root, diagnostics=diagnostics)
+    eng = A.new_engine(cfgs, model, root, diagnostics=diagnostics, model_input=model_input)
     sr = eng.config.sample_rate_hz
     block = max(1, int(round(A.CHUNK_S * sr)))
     with sounddevice.InputStream(samplerate=sr, channels=1, dtype="float32", blocksize=block) as stream:
         A.run_engine_clip(eng, StreamSource(stream, block, None), ctx, emit, realtime=False, should_stop=stop)
 
 
-def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
-    """Exit codes: 0 stopped normally (Ctrl+C); 2 an input or setting is missing/invalid."""
-    args = parse_args(argv)
-    root = Path(root) if root is not None else Path(__file__).resolve().parents[3]
+def prepare(args: argparse.Namespace, root: Path) -> tuple[Session, DemoServer, bool] | None:
+    """(session, bound server, startup_error) or None (exit code 2; the one-line reason is printed).
+
+    With ``--error-page`` a source that cannot start becomes an :func:`error_session` (the page
+    shows the one-line reason, with no path) instead of an exit; ``startup_error`` is then True."""
+    scenes = scenes_file(root)
     try:
         session, header = build_session(args, root)
         if args.record is not None:
             path = A.session_path(args.record, root)
             session.set_recorder(lambda: A.SessionRecorder(path, header))
             print(f"recording to {path.name} (folder {A.SESSIONS_DIR.as_posix()} unless a folder was given)")
-        server = make_server(args.port, session, root / "demo" / "web", root / "demo" / "scenes.json",
+        server = make_server(args.port, session, root / "demo" / "web", scenes,
                              fixture_factory=fixture_factory(args, root))
         server.realtime = args.realtime
+        return session, server, False
     except A.DemoError as exc:
         print(f"run_demo: {exc}", file=sys.stderr)
+        if not args.error_page:
+            return None
+        msg = page_message(str(exc), [args.audio, args.audio_b, args.checkpoint, args.session, args.metadata,
+                                      args.configs_dir, root])
+        session = error_session(msg)
+        try:
+            return session, make_server(args.port, session, root / "demo" / "web", scenes), True
+        except A.DemoError as exc2:
+            print(f"run_demo: {exc2}", file=sys.stderr)
+            return None
+
+
+def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
+    """Exit codes: 0 stopped normally (Ctrl+C); 2 an input or setting is missing/invalid."""
+    args = parse_args(argv)
+    root = Path(root) if root is not None else Path(__file__).resolve().parents[3]
+    prepared = prepare(args, root)
+    if prepared is None:
         return 2
+    session, server, startup_error = prepared
+    scenes = server.scenes_path
+    if scenes.name != "scenes.json":
+        print(f"scenes: demo/{scenes.name}")
     url = f"http://{HOST}:{server.server_address[1]}/"
     banner = f" [{session.info.banner}]" if session.info.banner else ""
-    print(f"VAANI-Safe demo ({session.info.mode}){banner} on {url} (127.0.0.1 only; Ctrl+C to stop)")
+    if startup_error:
+        print(f"VAANI-Safe demo: the source did not start; the page at {url} shows why (Ctrl+C to stop)")
+    else:
+        print(f"VAANI-Safe demo ({session.info.mode}){banner} on {url} (127.0.0.1 only; Ctrl+C to stop)")
     if args.autostart:
         session.start()
     try:
@@ -778,4 +862,4 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
             s.stop()
         server.server_close()
         time.sleep(0)
-    return 0
+    return 2 if startup_error else 0

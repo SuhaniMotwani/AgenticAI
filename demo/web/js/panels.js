@@ -2,7 +2,7 @@
 // received fsm_state / action / reason codes / audit entries as they arrived; nothing here
 // computes a state or an action. textContent only (never innerHTML with received text).
 
-import { deviationNote, deviationRows, fmt, isNum, NA, scopeRows } from "./format.js";
+import { deviationNote, deviationRows, FINAL_PARTIAL_TEXT, fmt, isNum, NA, scopeRows } from "./format.js";
 import { paintMark, stateStyle } from "./patterns.js";
 
 // the four stations, lowest to highest (display order only)
@@ -140,8 +140,9 @@ export function renderLimits(ul, meta) {
   else for (const t of meta.limits) ul.append(el("li", String(t)));
 }
 
-// newest entry first, so a short screen clips the oldest rows, never the newest
-export function renderAudit(tbody, entries) {
+// newest entry first, so a short screen clips the oldest rows, never the newest.
+// isFinal(entry): the entry arrived with the final partial window (marked in its reasons cell).
+export function renderAudit(tbody, entries, isFinal = () => false) {
   tbody.replaceChildren();
   entries = entries.slice().reverse();
   if (!entries.length) {
@@ -156,13 +157,18 @@ export function renderAudit(tbody, entries) {
     const reasons = Array.isArray(e.reason_codes) && e.reason_codes.length
       ? e.reason_codes.map((r) => (typeof r === "string" ? r : r && r.text != null ? r.text : JSON.stringify(r))).join("; ")
       : "none";
+    const reasonCell = el("td", reasons, { class: "reasons", title: reasons });
+    if (isFinal(e)) {
+      tr.dataset.finalPartial = "true";
+      reasonCell.append(el("span", FINAL_PARTIAL_TEXT, { class: "fpw" }));
+    }
     tr.append(
       el("td", e.seq != null ? String(e.seq) : NA),
       el("td", isNum(e.t_s) ? e.t_s.toFixed(1) : NA),
       el("td", st, { class: "state" }),
       el("td", e.action ?? NA),
       el("td", fmt(e.confidence)),
-      el("td", reasons, { class: "reasons", title: reasons }),
+      reasonCell,
     );
     tbody.append(tr);
   }

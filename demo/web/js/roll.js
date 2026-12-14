@@ -3,7 +3,7 @@
 // traces), an agent lane (not analysed), and the state ribbon (top state over time).
 // Everything drawn is a received field; a missing value leaves a gap, never a zero.
 
-import { clock, fmt, fmtSigned, isNum, NA } from "./format.js";
+import { clock, FINAL_PARTIAL_TEXT, fmt, fmtSigned, isFinalPartial, isNum, NA } from "./format.js";
 import { labelInk, paintMark, solidMark, stateStyle } from "./patterns.js";
 
 export const VISIBLE_S = 60;
@@ -202,6 +202,45 @@ function endLabels(ctx, pal, items, x, top, bottom) {
   for (const it of sorted) textBox(ctx, pal, it.text, x, it.y, { ink: it.ink, bg: pal.paperHi });
 }
 
+// The end-of-stream window (received final_partial_window === true): a dashed rule through the
+// lane at its time, a small pointer on the lane's top edge, and the label in the title band above
+// the lane (never over the ink), right-aligned at the mark, kept clear of the lane title.
+// Returns the number of marks drawn.
+export function drawFinalPartialMarks(ctx, pal, entries, X, x0, xPen, top, h, titleRight) {
+  let n = 0;
+  for (const { u } of entries) {
+    if (!isFinalPartial(u) || !isNum(u.t_s)) continue;
+    const xr = X(u.t_s);
+    if (!(xr >= x0 - 0.5 && xr <= xPen + 0.5)) continue;   // the newest update sits exactly on the pen
+    const x = Math.min(Math.round(xr) + 0.5, Math.round(xPen) - 0.5);
+    ctx.save();
+    ctx.strokeStyle = pal.ink;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, top + h);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = pal.ink;
+    ctx.beginPath();
+    ctx.moveTo(x - 6, top - 1);
+    ctx.lineTo(x + 6, top - 1);
+    ctx.lineTo(x, top + 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = font(pal);
+    const w = ctx.measureText(FINAL_PARTIAL_TEXT).width + 8;
+    const right = Math.min(xPen, Math.max(x + 6, titleRight + 12 + w));
+    if (right - w >= titleRight + 12 && right - w >= x0) {
+      textBox(ctx, pal, FINAL_PARTIAL_TEXT, right, top - 6, { align: "right" });
+    }
+    ctx.restore();
+    n += 1;
+  }
+  return n;
+}
+
 function drawBorrowerLane(ctx, pal, clip, X, x0, xPen, top, h, title) {
   const entries = clip ? clip.updates : [];
   // voiced shading and the marks for silence / no score
@@ -275,6 +314,8 @@ function drawBorrowerLane(ctx, pal, clip, X, x0, xPen, top, h, title) {
   ctx.textBaseline = "alphabetic";
 
   laneTitle(ctx, pal, title, x0, top);
+  ctx.font = font(pal);
+  drawFinalPartialMarks(ctx, pal, entries, X, x0, xPen, top, h, x0 + ctx.measureText(title).width + 8);
 
   // trace end labels (latest received values) after the pen
   const u = clip && clip.last;

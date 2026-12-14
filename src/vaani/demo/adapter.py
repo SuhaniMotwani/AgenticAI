@@ -57,9 +57,17 @@ from vaani.streaming.aggregation import (
     turn_step,
 )
 from vaani.streaming.checkpoint import CHECKPOINT_FORMAT, CheckpointError, LoadedCheckpoint, load_checkpoint
-from vaani.streaming.engine import KIND_WINDOW, EngineUpdate, StreamingEngine, engine_from_configs
+from vaani.streaming.engine import (
+    KIND_WINDOW,
+    MODEL_INPUT_CALL,
+    MODEL_INPUTS,
+    EngineUpdate,
+    StreamingEngine,
+    engine_from_configs,
+)
 from vaani.streaming.scoring import Scores
 from vaani.streaming.sources import ArraySource, AudioSource, Chunk, run_source, split_channels
+from vaani.streaming.windows import final_partial_window
 
 SCHEMA = "vaani-demo-update-v1"
 SESSION_FORMAT = "vaani-demo-session-v1"
@@ -82,8 +90,12 @@ UPDATE_KEYS: tuple[str, ...] = (
     "state_names", "state_probs", "top_state", "covered_states", "uncovered_states", "arousal", "valence",
     "distress_prob", "confidence", "smoothed", "turn", "fsm_state", "fsm_previous_state", "action",
     "distress_alert", "safe_branch", "safe_branch_reasons", "fsm_reason_codes", "reason_text", "audit_entries",
-    "stage_timings_ms", "latency_ms", "envelope_peaks", "top_deviations",
+    "stage_timings_ms", "latency_ms", "envelope_peaks", "top_deviations", "final_partial_window",
 )
+# Session files written before ``final_partial_window`` existed: read with that key set to None
+# (unknown), never to a guessed True / False.
+_OLD_UPDATE_KEYS = UPDATE_KEYS[:-1]
+FINAL_PARTIAL_TEXT = "final partial window (padded to 3 s)"
 
 LIMITS: tuple[str, ...] = (
     "Voice only: no ASR, no transcript, no words are used or shown.",
@@ -186,13 +198,16 @@ def _audit(e: AuditEntry) -> dict[str, Any]:
 
 def update_to_dict(upd: EngineUpdate, ctx: ClipContext, *, new_audit: Sequence[AuditEntry],
                    window_audio: Any = None, deviations: Sequence[tuple[str, float]] | None = None,
-                   warmup_done: bool | None = None) -> dict[str, Any]:
+                   warmup_done: bool | None = None, window_start_s: float | None = None) -> dict[str, Any]:
     """One engine update -> one JSON-safe dict with exactly :data:`UPDATE_KEYS`.
 
     The safety fields are copied from ``upd.decision`` / ``upd.reasons`` / the audit entries.
     ``stage_timings_ms``, ``baseline_warmup_done`` and ``top_deviations`` come from the engine's
     diagnostics when the engine was built with them (``upd.diagnostics``); otherwise from
     ``deviations`` / ``warmup_done`` (given only by the fixture, SAMPLE values); otherwise None.
+    ``final_partial_window`` is copied from the engine update (the end-of-stream window, scored
+    padded to 3 s). ``window_start_s`` (given by :func:`run_engine_clip` for that window) is where
+    its REAL samples start; otherwise the window start is ``t_s`` minus the window length.
     """
     diag = getattr(upd, "diagnostics", None)
     timings = None
@@ -214,7 +229,8 @@ def update_to_dict(upd: EngineUpdate, ctx: ClipContext, *, new_audit: Sequence[A
         "index": upd.index,
         "kind": upd.kind,
         "t_s": float(upd.t_s),
-        "window_start_s": max(0.0, float(upd.t_s) - ctx.window_s) if window else None,
+        "window_start_s": (float(window_start_s) if window_start_s is not None
+                           else max(0.0, float(upd.t_s) - ctx.window_s)) if window else None,
         "window_end_s": float(upd.t_s) if window else None,
         "voiced": _voiced(upd),
         "scored": bool(upd.scored),
@@ -249,6 +265,7 @@ def update_to_dict(upd: EngineUpdate, ctx: ClipContext, *, new_audit: Sequence[A
         "envelope_peaks": envelope_peaks(window_audio) if window else [],
         "top_deviations": None if deviations is None else [
             {"feature": f, "z": round(float(z), 4)} for f, z in deviations[:TOP_DEVIATIONS]],
+        "final_partial_window": getattr(upd, "final_partial_window", False) is True,
     }
     assert tuple(out) == UPDATE_KEYS
     return out
@@ -322,8 +339,12 @@ def read_session(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     if not isinstance(header, dict) or header.get("format") != SESSION_FORMAT:
         raise DemoError(f"not a {SESSION_FORMAT} file")
     for i, u in enumerate(updates, start=2):
-        if not isinstance(u, dict) or tuple(u) != UPDATE_KEYS or u.get("schema") != SCHEMA:
+        if not isinstance(u, dict) or tuple(u) not in (UPDATE_KEYS, _OLD_UPDATE_KEYS) or u.get("schema") != SCHEMA:
             raise DemoError(f"line {i} is not a {SCHEMA} update")
+        if tuple(u) == _OLD_UPDATE_KEYS:
+            u["final_partial_window"] = None  # recorded before the key existed: unknown, not False
+        elif u["final_partial_window"] not in (True, False):
+            raise DemoError(f"line {i}: final_partial_window must be true or false")
     return header, updates
 
 
@@ -417,16 +438,20 @@ def is_sample_safety_config(safety_cfg: Any) -> bool:
 
 
 def new_engine(cfgs: Mapping[str, Mapping[str, Any]], model: Any, root: Path, *,
-               features: Any = None, vad: Any = None, diagnostics: bool = False) -> StreamingEngine:
+               features: Any = None, vad: Any = None, diagnostics: bool = False,
+               model_input: str = MODEL_INPUT_CALL) -> StreamingEngine:
     """A NEW per-call engine (``engine_from_configs``) with configs/safety.yaml (``cfgs["safety"]``);
     a refusal becomes a :class:`DemoError`. The fixture's SAMPLE config is refused here, so the
     engine source can never run on it. ``diagnostics`` turns on the engine's measurement-only
-    extras (stage timings, warm-up, top deviations); they never reach the safety layer."""
+    extras (stage timings, warm-up, top deviations); they never reach the safety layer.
+    ``model_input`` (default ``"call_baseline"``): the engine's diagnostic setting that holds the
+    model input on TRAIN population statistics (``"population"``; streaming/engine.py)."""
     if is_sample_safety_config(cfgs["safety"]):
         raise DemoError("the engine source must use configs/safety.yaml, never the fixture's SAMPLE safety config")
     try:
         return engine_from_configs(resolve_population_path(cfgs["model"], root), cfgs["data"], cfgs["safety"],
-                                   cfgs["streaming"], model, features=features, vad=vad, diagnostics=diagnostics)
+                                   cfgs["streaming"], model, features=features, vad=vad, diagnostics=diagnostics,
+                                   model_input=model_input)
     except (ValueError, TypeError, OSError) as exc:
         raise DemoError(f"the streaming engine refused to start: {exc}") from exc
 
@@ -486,8 +511,12 @@ class TappedSource:
         self.total += n
         return chunk
 
-    def window(self, end_sample: int) -> np.ndarray | None:
-        a, b = end_sample - self._w - self._start, end_sample - self._start
+    def window(self, end_sample: int, n: int | None = None) -> np.ndarray | None:
+        """The ``n`` samples (default: one window) ending at ``end_sample``, or None if not kept."""
+        n = self._w if n is None else int(n)
+        if not 0 < n <= self._w:
+            return None
+        a, b = end_sample - n - self._start, end_sample - self._start
         if a < 0 or b > self._buf.size:
             return None
         return self._buf[a:b].copy()
@@ -507,8 +536,18 @@ def run_engine_clip(engine: StreamingEngine, source: AudioSource, ctx: ClipConte
         nonlocal seen, count
         entries = engine.audit_entries
         new, seen = entries[seen:], len(entries)
-        win = tap.window(int(round(upd.t_s * sr))) if upd.kind == KIND_WINDOW else None
-        emit(update_to_dict(upd, ctx, new_audit=new, window_audio=win))
+        end = int(round(upd.t_s * sr))
+        start_s = None
+        win = None
+        if upd.kind == KIND_WINDOW and upd.final_partial_window:
+            # the end-of-stream window: draw (and time-stamp) its REAL samples, not the padding
+            span = final_partial_window(end, engine.config.window_samples, engine.config.hop_samples)
+            if span is not None:
+                start_s = span[0] / sr
+                win = tap.window(end, span[1] - span[0])
+        elif upd.kind == KIND_WINDOW:
+            win = tap.window(end)
+        emit(update_to_dict(upd, ctx, new_audit=new, window_audio=win, window_start_s=start_s))
         count += 1
 
     run_source(engine, tap, on_update, should_stop=should_stop)

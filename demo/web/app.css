@@ -323,6 +323,7 @@ body[data-paused="true"] .sections-nav a, body[data-paused="true"] .sb-scene { d
 .audit td.reasons { width: 100%; }   /* wraps; never cut off */
 .audit tr[data-signal="true"] td.state { color: var(--signal); font-weight: 700; }
 .audit .empty td { color: var(--ink-soft); }
+.audit td.reasons .fpw { display: block; font-size: 16px; color: var(--ink); font-style: italic; }   /* final partial window */
 
 /* deviation bars (sections 4 and 5): name | track with a centre line | signed z */
 .devbars { list-style: none; margin: 0; padding: 0; font-family: var(--mono); font-size: 16px; }

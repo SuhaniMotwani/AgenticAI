@@ -841,6 +841,46 @@ check("scene label", F.sceneLabel(sc, "y") === "scene 2/2 · two" && F.sceneLabe
   && F.sceneLabel([], "x").includes("not in the scene list"));
 check("scene steps", F.stepScene(sc, null, 1) === "x" && F.stepScene(sc, null, -1) === "y" && F.stepScene(sc, "y", 1) === "x"
   && F.stepScene(sc, "x", -1) === "y" && F.stepScene([], null, 1) === null);
+// ---------------------------------------------------------------- D4: final partial window
+const R = await load("roll.js");
+check("fpw flag only when exactly true", F.isFinalPartial({ final_partial_window: true })
+  && !F.isFinalPartial({ final_partial_window: false }) && !F.isFinalPartial({ final_partial_window: null })
+  && !F.isFinalPartial({ final_partial_window: "true" }) && !F.isFinalPartial({}) && !F.isFinalPartial(null)
+  && F.FINAL_PARTIAL_TEXT === "final partial window (padded to 3 s)");
+check("fixture has no fpw", data.updates.every((u) => u.final_partial_window === false));
+const s3 = St.createStore();
+St.reset(s3, { clips: [{ clip: "a", sentence_id: null }] });
+const eA = { seq: 0, t_s: 3, state: "S_A", action: "A_A" };
+const eB = { seq: 1, t_s: 4.5, state: "S_B", action: "A_B" };
+const uA = { ...last, t_s: 3, window_start_s: 0, window_end_s: 3, audit_entries: [eA], final_partial_window: false };
+const uB = { ...last, t_s: 4.5, window_start_s: 2, window_end_s: 4.5, audit_entries: [eB], final_partial_window: true };
+St.ingest(s3, uA);
+St.ingest(s3, uB);
+const c3 = s3.clips.get("a");
+check("fpw audit entry marked", St.isFinalAudit(c3, eB) && !St.isFinalAudit(c3, eA) && !St.isFinalAudit(null, eB)
+  && JSON.stringify(St.auditTail(c3, 6)) === JSON.stringify([eA, eB]) && c3.last.fsm_state === last.fsm_state);
+check("fpw span after the last full window", c3.updates[1].spanStart === 3);
+const s4 = St.createStore();
+St.ingest(s4, { ...last, t_s: 1.8, window_start_s: 0, window_end_s: 1.8, final_partial_window: true, audit_entries: [] });
+check("short clip span is its real samples", s4.clips.get("a").updates[0].spanStart === 0
+  && s4.clips.get("a").updates[0].u.window_end_s - s4.clips.get("a").updates[0].u.window_start_s === 1.8);
+const texts = [];
+const fake = { save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {},
+  setLineDash() {}, fillRect() {}, measureText: (t) => ({ width: t.length * 9 }), fillText: (t) => texts.push(t) };
+const pal = { ink: "#000", paperHi: "#fff", mono: "monospace" };
+const Xa = (t) => 1000 - (4.5 - t) * 20;
+const nMarks = R.drawFinalPartialMarks(fake, pal, c3.updates, Xa, 70, 1000, 50, 200, 300);
+check("fpw mark and label drawn once", nMarks === 1 && texts.filter((t) => t === F.FINAL_PARTIAL_TEXT).length === 1);
+texts.length = 0;
+const nNarrow = R.drawFinalPartialMarks(fake, pal, c3.updates, Xa, 70, 1000, 50, 200, 900);
+check("fpw label never over the lane title", nNarrow === 1 && texts.length === 0);
+texts.length = 0;
+const nOff = R.drawFinalPartialMarks(fake, pal, c3.updates, (t) => -100, 70, 1000, 50, 200, 300);
+const nOld = R.drawFinalPartialMarks(fake, pal, [{ u: { ...uB, final_partial_window: null } }], Xa, 70, 1000, 50, 200, 300);
+check("fpw no mark off screen or when unknown", nOff === 0 && nOld === 0 && texts.length === 0);
+// a source that did not start (--error-page): no stamp claims a running or recorded source
+const sErr = F.sourceStamp({ mode: "error", sample: false, banner: null, clips: [] }, null);
+check("stamp error source", sErr.text === "source: not started" && sErr.kind === "wait" && !/LIVE|REAL MODEL|REPLAY/.test(sErr.text));
 console.log(JSON.stringify(out));
 """
 

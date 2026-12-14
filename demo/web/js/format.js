@@ -11,6 +11,13 @@ export function isNum(v) {
   return typeof v === "number" && Number.isFinite(v);
 }
 
+// The end-of-stream window (engine flush): fewer than 3 s of real audio, scored padded to 3 s.
+// Shown only when the received flag is exactly true (an old recording without it shows nothing).
+export const FINAL_PARTIAL_TEXT = "final partial window (padded to 3 s)";
+export function isFinalPartial(u) {
+  return Boolean(u) && u.final_partial_window === true;
+}
+
 // 0.712 -> "0.71"; null -> "n/a"; 0 -> "0.00" (a real zero stays a zero)
 export function fmt(v, digits = 2) {
   return isNum(v) ? v.toFixed(digits) : NA;
@@ -131,6 +138,8 @@ export function isSample(meta, u) {
 export function sourceStamp(meta, u) {
   if (!meta && !u) return { kind: "wait", text: "source: waiting", sub: "" };
   const mode = meta ? meta.mode : null;
+  // the server could not start its source (run_demo.py --error-page): no source is running at all
+  if (mode === "error" && !u) return { kind: "wait", text: "source: not started", sub: "see the message on this page" };
   const sub = mode === "fixture" ? "fixture: synthetic scores, real safety code on a sample config"
     : mode === "replay" ? "replay of a recorded session: nothing is computed now"
       : meta && meta.live ? "engine on the microphone" : mode === "engine" ? "engine on an audio file" : "";

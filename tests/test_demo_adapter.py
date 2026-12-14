@@ -62,7 +62,7 @@ TYPES: dict[str, Any] = {
     "fsm_state": str, "fsm_previous_state": str, "action": str, "distress_alert": bool, "safe_branch": bool,
     "safe_branch_reasons": list, "fsm_reason_codes": list, "reason_text": str, "audit_entries": list,
     "stage_timings_ms": (dict, type(None)), "latency_ms": (float, type(None)), "envelope_peaks": list,
-    "top_deviations": (list, type(None)),
+    "top_deviations": (list, type(None)), "final_partial_window": bool,
 }
 FSM_STATES = {"NORMAL", "CAUTION", "DISTRESS_LATCH", "HANDOFF"}
 ACTIONS = {"CONTINUE", "SLOW_EMPATHISE", "OFFER_RESTRUCTURING", "HAND_OFF"}
@@ -248,6 +248,73 @@ def test_chunk_size_and_pacing_wrapper_do_not_change_the_updates() -> None:
         A.run_engine_clip(_test_engine(), ArraySource(audio, None, chunk), ctx, out.append, realtime=False)
         runs.append([{k: v for k, v in u.items() if k not in ("latency_ms", "audit_entries")} for u in out])
     assert runs[0] == runs[1] == runs[2]
+
+
+class PartialSevenStateModel(SevenStateModel):
+    """SevenStateModel that declares the end-of-stream capability (engine flush)."""
+
+    supports_partial_windows = True
+    min_samples = 40
+
+    def score(self, audio: np.ndarray, sr: int, z: np.ndarray, missing: np.ndarray, voiced: bool,
+              *, mask: np.ndarray | None = None) -> Scores:
+        return super().score(audio if mask is None else audio[mask], sr, z, missing, voiced)
+
+
+def _partial_engine() -> StreamingEngine:
+    eng = _test_engine()
+    eng._model = PartialSevenStateModel()  # test only: same engine, model with the flush capability
+    return eng
+
+
+@pytest.mark.parametrize("seconds", [1.8, 4.5])
+def test_final_partial_window_is_flagged_and_drawn_from_its_real_samples(seconds: float) -> None:
+    audio = _tone(seconds, 0.1)
+    n = audio.size
+    ctx = A.ClipContext("a", A.SOURCE_ENGINE, "test-ckpt", NAMES, COVERED, UNCOVERED, 3.0)
+    got: list[dict[str, Any]] = []
+    A.run_engine_clip(_partial_engine(), ArraySource(audio, None, 7), ctx, got.append, realtime=False)
+    for u in got:
+        check_update(u)
+    assert [u["final_partial_window"] for u in got] == [False] * (len(got) - 1) + [True]
+    tail = got[-1]
+    # training's tail rule: [0, n) for a clip shorter than 3 s, else one hop after the last full window
+    start = 0 if n < 3 * SR else ((n - 3 * SR) // SR) * SR + SR
+    assert tail["t_s"] == n / SR and tail["window_end_s"] == n / SR and tail["window_start_s"] == start / SR
+    assert tail["envelope_peaks"] and tail["envelope_peaks"] == A.envelope_peaks(audio[start:n])  # real samples
+    assert tail["scored"] and tail["fsm_state"] in FSM_STATES and tail["audit_entries"]
+    for u in got[:-1]:
+        end = int(round(u["t_s"] * SR))
+        assert u["window_start_s"] == end / SR - 3.0 and u["envelope_peaks"] == A.envelope_peaks(audio[end - 3 * SR:end])
+
+
+def test_final_partial_window_survives_record_and_replay_and_old_files_read_as_unknown(tmp_path: Path) -> None:
+    ctx = A.ClipContext("a", A.SOURCE_ENGINE, "test-ckpt", NAMES, COVERED, UNCOVERED, 3.0)
+    got: list[dict[str, Any]] = []
+    A.run_engine_clip(_partial_engine(), ArraySource(_tone(4.5, 0.1), None, 50), ctx, got.append, realtime=False)
+    rec = A.SessionRecorder(tmp_path / "new.jsonl", {"source_mode": "engine"})
+    for u in got:
+        rec.write(u)
+    rec.close()
+    assert A.read_session(tmp_path / "new.jsonl")[1] == got
+    # a file recorded before the key existed: the flag is unknown (None), never guessed
+    old = tmp_path / "old.jsonl"
+    lines = [A.dumps({"format": A.SESSION_FORMAT, "schema": A.SCHEMA})]
+    lines += [A.dumps({k: v for k, v in u.items() if k != "final_partial_window"}) for u in got]
+    old.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    back = A.read_session(old)[1]
+    assert all(tuple(u) == A.UPDATE_KEYS and u["final_partial_window"] is None for u in back)
+    assert [{k: v for k, v in u.items() if k != "final_partial_window"} for u in back] == \
+        [{k: v for k, v in u.items() if k != "final_partial_window"} for u in got]
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("\n".join([lines[0], A.dumps(dict(got[0], final_partial_window="yes"))]) + "\n", encoding="utf-8")
+    with pytest.raises(A.DemoError, match="final_partial_window"):
+        A.read_session(bad)
+
+
+def test_fixture_never_claims_a_final_partial_window() -> None:
+    assert all(u["final_partial_window"] is False for u in fixture(clips=("a", "b"), duration_s=12))
+    assert A.FINAL_PARTIAL_TEXT == "final partial window (padded to 3 s)"
 
 
 # ============================================================================ record / replay

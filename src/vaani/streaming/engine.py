@@ -61,6 +61,18 @@ applies from the next window on. The baseline module itself never reads safety s
 Reason codes use only features that are not missing and not on the population fallback,
 so every reason is a deviation from the CALLER'S OWN baseline.
 
+Model input (``model_input``, constructor argument; default ``"call_baseline"``)
+-------------------------------------------------------------------------------
+- ``"call_baseline"`` (default, unchanged): the model gets the deviations of the call's own
+  running baseline (``CallBaseline``): TRAIN population statistics per feature until it is
+  reliable (``baselining.min_voiced_s``), then the caller's own mean/std.
+- ``"population"`` (diagnostic): the model gets what training gives it: each window is
+  baselined by a FRESH ``CallBaseline``, i.e. TRAIN population mean/std only (the training
+  feature provider's rule). The call baseline is then not updated or used at all: every feature
+  is on the population fallback, so there are no reason codes, ``top_deviations`` is empty and
+  the warm-up never completes. Smoothing, the audio-quality gate, the FSM, the freeze glue and
+  the audit log run exactly as in the default.
+
 Latency: each update's processing time (``time.perf_counter``) is kept in memory for
 p50/p95 reporting (target < 500 ms, PROJECT_GUIDE Section 2 item 5). It is measurement only
 and never influences an output.
@@ -138,6 +150,11 @@ DIAG_STAGES: tuple[str, ...] = (
 )
 MODEL_SUBSTAGES: frozenset[str] = frozenset({"wavlm", "fusion_heads"})
 TOP_DEVIATIONS = 5
+
+# What baselining the model's eGeMAPS input gets (StreamingEngine ``model_input``; module docstring).
+MODEL_INPUT_CALL = "call_baseline"
+MODEL_INPUT_POPULATION = "population"
+MODEL_INPUTS: tuple[str, ...] = (MODEL_INPUT_CALL, MODEL_INPUT_POPULATION)
 
 
 class StreamingConfigError(ValueError):
@@ -403,6 +420,7 @@ class StreamingEngine:
         vad: Vad,
         *,
         diagnostics: bool = False,
+        model_input: str = MODEL_INPUT_CALL,
     ) -> None:
         """Start a call. Any invalid or null config RAISES here: the engine refuses to start.
 
@@ -417,11 +435,15 @@ class StreamingEngine:
             vad: Window -> per-sample speech mask.
             diagnostics: Attach :class:`Diagnostics` to every update (default False: off, and
                 every output exactly as without it). Measurement only; never reaches the FSM.
+            model_input: ``"call_baseline"`` (default) or ``"population"``: what baselining
+                the model's eGeMAPS input gets (see the module docstring).
         """
         if not isinstance(config, StreamingConfig):
             raise TypeError("config must be a StreamingConfig")
         if not isinstance(diagnostics, bool):
             raise TypeError("diagnostics must be a bool")
+        if model_input not in MODEL_INPUTS:
+            raise ValueError(f"model_input must be one of {MODEL_INPUTS} (got {model_input!r})")
         # --- fail-closed construction: none of these errors is caught
         self._fsm = SafetyFSM(SafetyConfig.from_dict(safety_cfg))
         self._reason_cfg = ReasonCodeConfig.from_dict(safety_cfg)
@@ -462,6 +484,7 @@ class StreamingEngine:
         # diagnostics (measurement only; read by nothing but _diagnostics_of)
         self._diagnostics = diagnostics
         self._absorbed_frames = 0
+        self._model_input = model_input
 
     # ------------------------------------------------------------------ read-only views
     @property
@@ -681,10 +704,14 @@ class StreamingEngine:
             if tm is not None:
                 ts = _lap(tm, "egemaps", ts)
             stage = "baseline"
-            frame = self._baseline.update(vec, True)
+            if self._model_input == MODEL_INPUT_POPULATION:
+                # training's rule: a FRESH baseline per window -> TRAIN population mean/std only
+                frame = CallBaseline(self._baseline.config, self._baseline.population).update(vec, True)
+            else:
+                frame = self._baseline.update(vec, True)
             if tm is not None:
                 ts = _lap(tm, "baselining", ts)
-                if bool(np.any(frame.updated)):
+                if self._model_input == MODEL_INPUT_CALL and bool(np.any(frame.updated)):
                     self._absorbed_frames += 1
             stage = "model"
             if partial:  # training's padding: zeros at the end, mask True on real samples
@@ -814,12 +841,14 @@ def engine_from_configs(
     features: FeatureFn | None = None,
     vad: Vad | None = None,
     diagnostics: bool = False,
+    model_input: str = MODEL_INPUT_CALL,
 ) -> StreamingEngine:
     """Build a new per-call engine from the parsed configs. Raises while any required value is null.
 
     ``features`` defaults to the openSMILE eGeMAPS backend; ``vad`` to the energy VAD
     (streaming.yaml ``vad``). Population statistics are READ from model.yaml
-    ``baselining.population_stats_path``. ``diagnostics`` (default off): see the module docstring.
+    ``baselining.population_stats_path``. ``diagnostics`` (default off) and ``model_input``
+    (default ``"call_baseline"``): see the module docstring. No config file is read for either.
     """
     config = StreamingConfig.from_yamls(model_cfg, data_cfg, streaming_cfg)
     baseline_cfg = BaselineConfig.from_model_yaml(model_cfg)
@@ -831,4 +860,4 @@ def engine_from_configs(
 
         features = egemaps_feature_fn(opensmile_backend()[0])
     return StreamingEngine(config, safety_cfg, baseline_cfg, population, features, model, vad,
-                           diagnostics=diagnostics)
+                           diagnostics=diagnostics, model_input=model_input)

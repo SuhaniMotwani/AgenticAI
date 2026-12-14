@@ -26,7 +26,7 @@ import {
 import { readPalette } from "./js/patterns.js";
 import { drawPlane } from "./js/plane.js";
 import { drawRoll } from "./js/roll.js";
-import { auditTail, clipIds, createStore, ingest, reset, smoothedSeries } from "./js/store.js";
+import { auditTail, clipIds, createStore, ingest, isFinalAudit, reset, smoothedSeries } from "./js/store.js";
 import { connect } from "./js/stream.js";
 
 const $ = (id) => document.getElementById(id);
@@ -54,6 +54,7 @@ const restartUrl = () => `/restart${query()}`;
 // section ids in order (keys 1-7 jump to them)
 const SECTIONS = ["live-call", "voice-map", "audit-trail", "under-the-hood", "same-sentence", "handoff", "scope"];
 
+const CONN_LOST = "connection to the demo server lost: the screen shows the last update received; retrying every 2 s";
 const store = createStore();
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let pal = null;
@@ -165,7 +166,7 @@ function renderPanels() {
   renderRatchet($("ratchet"), $("latch-note"), u);
   renderStripAction($("strip-action"), $("s-action"), $("s-reasons"), u);
   renderDocket($("docket"), u);
-  renderAudit($("audit"), auditTail(clip, 6));
+  renderAudit($("audit"), auditTail(clip, 6), (e) => isFinalAudit(clip, e));
   renderEthicsLive($("e-state"), $("e-reasons"), u);
   renderLegend($("legend"), u, pal, dpr());
   renderLegend($("legend-scope"), u, pal, dpr());
@@ -426,7 +427,12 @@ function start() {
       renderConn($("conn"), "error", "source error");
       renderEnd();
     },
-    conn: (state, text) => renderConn($("conn"), state, text),
+    conn(state, text) {
+      renderConn($("conn"), state, text);
+      // the server went away (restart, crash, laptop sleep): say so plainly; what is on screen is
+      // the last update received, and the page starts over from the session's start on reconnect
+      if (state === "retrying") renderEnd(CONN_LOST);
+    },
     bad: showPageError,
   });
   window.requestAnimationFrame(frame);

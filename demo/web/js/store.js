@@ -2,7 +2,7 @@
 // only drawing helpers (the time span each window covers on the roll). It never derives a
 // safety state or an action: those are read from the latest update as they arrived.
 
-import { isNum, P95_WINDOW, smoothedDistress } from "./format.js";
+import { isFinalPartial, isNum, P95_WINDOW, smoothedDistress } from "./format.js";
 
 export const KEEP_UPDATES = 900; // per clip (15 min at one update per second)
 export const KEEP_AUDIT = 60;
@@ -19,6 +19,7 @@ function ensureClip(store, id, info) {
   if (!c) {
     c = {
       id, updates: [], audit: [], last: null, lastWindowT: null, peakMax: 0,
+      finalAudit: new WeakSet(),  // audit entries that arrived with a final partial window
       sentenceId: info ? info.sentence_id ?? null : null,
     };
     store.clips.set(id, c);
@@ -47,7 +48,10 @@ export function ingest(store, u) {
   c.updates.push({ u, spanStart });
   if (c.updates.length > KEEP_UPDATES) c.updates.splice(0, c.updates.length - KEEP_UPDATES);
   if (Array.isArray(u.audit_entries)) {
-    for (const e of u.audit_entries) c.audit.push(e);
+    for (const e of u.audit_entries) {
+      c.audit.push(e);
+      if (isFinalPartial(u) && e && typeof e === "object") c.finalAudit.add(e);
+    }
     if (c.audit.length > KEEP_AUDIT) c.audit.splice(0, c.audit.length - KEEP_AUDIT);
   }
   if (Array.isArray(u.envelope_peaks)) {
@@ -70,6 +74,11 @@ export function clipIds(store) {
 
 export function auditTail(clip, n = 6) {
   return clip ? clip.audit.slice(-n) : [];
+}
+
+// true if this received audit entry arrived with the clip's final partial window
+export function isFinalAudit(clip, entry) {
+  return Boolean(clip && entry && typeof entry === "object" && clip.finalAudit.has(entry));
 }
 
 // received smoothed distress of one clip as [{t, v}] (v null when the update had none)

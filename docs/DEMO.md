@@ -40,6 +40,9 @@ Run these from the repo root with the project `.venv`, then open `http://127.0.0
 - `--autostart`: start the session at once. Otherwise it starts when the page first connects to `/events`.
 - `--metadata PATH`: the metadata table used to look up sentence ids. The default is `data/processed/metadata_labelled.csv`.
 - `--fixture-seed`, `--fixture-seconds`: change the synthetic scenario.
+- `--model-input call_baseline|population` (engine source; DIAGNOSTIC): `population` holds the model's eGeMAPS input on TRAIN population statistics, as in training (a fresh baseline per window; streaming/engine.py `model_input`). The call baseline is then not used, so there are no reason codes and no warm-up, and `/status` notes this. The default `call_baseline` is unchanged; this was checked bit-identical on synthetic and real calls. Not for the stage until a human decides (ASSUMPTIONS A27).
+- `--error-page`: if the source cannot start (missing or corrupt audio, missing checkpoint, WavLM not cached, no microphone), keep the server up and show the one-line reason on the page instead of exiting. `/status` then has `mode` `"error"`, no updates are ever sent, the stamp reads "source: not started", and paths in the message are reduced to file names. The process exits with 2 when stopped. Use it on stage.
+- If `demo/scenes.local.json` exists (git-ignored, written by `scripts/make_demo_call.py`), it is used instead of `demo/scenes.json`, and the server prints which one it reads.
 
 **Exit codes:** 0 stopped normally (Ctrl+C); 2 an input or setting is missing or invalid. The message is one line.
 
@@ -57,8 +60,7 @@ Run these from the repo root with the project `.venv`, then open `http://127.0.0
 - **A filled-in `configs/safety.yaml`.**
   - The engine source always uses this file. It refuses the fixture's `SAMPLE_SAFETY_CONFIG` (the same object or an equal copy), and a source check makes sure only the fixture code refers to that config.
   - The engine refuses to start while any required safety value is null (fail closed).
-  - **Today every value there is null**, so `--source engine` stops with the safety layer's own message, before any model is loaded.
-  - Use `fixture` or `replay` until the safety owner fills the file in.
+  - The safety owner has now set its values (the thresholds are provisional, see ASSUMPTIONS A25), so `--source engine` starts. Those thresholds come from isolated short clips; on joined calls the engine can enter CAUTION, and even latch, on neutral speech (ASSUMPTIONS A27).
 - **For `--live`:** `sounddevice` with PortAudio and an input device. Without them the script exits with one line.
 
 ### Matched-text pair
@@ -99,7 +101,7 @@ Every update is one JSON object with exactly these keys, in this order. Strict J
 | `index` | int | Update number in this clip's call, from 0 |
 | `kind` | str | `"window"` (scheduled update) or `"vulnerability_flag"` |
 | `t_s` | float | Seconds since the call start (sample count / sample rate) |
-| `window_start_s`, `window_end_s` | float/null | The scored 3 s window `[t_s - 3, t_s]` |
+| `window_start_s`, `window_end_s` | float/null | The scored 3 s window `[t_s - 3, t_s]`. For a final partial window it is the real span of the samples scored (shorter than 3 s, starting at the hop after the last full window, or at 0 for a clip shorter than 3 s). |
 | `voiced` | bool/null | The window passed the engine's VAD gate. False = silence. Null = the update stopped before the VAD (input overflow, non-finite audio, VAD error). |
 | `scored` | bool | The model's scores reached the FSM |
 | `failure`, `failure_detail` | str/null | The engine's failure stage and detail (fixed vocabulary; never audio or text) |
@@ -127,6 +129,7 @@ Every update is one JSON object with exactly these keys, in this order. Strict J
 | `latency_ms` | float/null | The engine's measured processing time of this update. Null for sample data. |
 | `envelope_peaks` | list[float] | At most 20 peak \|x\| values of the window's raw borrower audio, **for drawing only** |
 | `top_deviations` | list/null | Engine with diagnostics: up to 5 `{feature, z}`, the baselined eGeMAPS features with the largest \|z\|. They come from the same set the reason codes use: not missing and not on the population fallback. Early in a call this is often `[]`, because every feature is still on the fallback. Null on an unscored update or when diagnostics are off. These are input-feature deviations, not the network's reasoning. The fixture gives SAMPLE values. |
+| `final_partial_window` | bool/null | True only for the engine's flush update at the end of a clip: the last partial window, padded to 3 s with the training rule (`engine.flush()`, ASSUMPTIONS A26). The page draws a small dashed mark on the track and tags the audit row "final partial window (padded to 3 s)". The envelope is drawn from the real samples only. The fixture always gives false. Null only when replaying a session recorded before this key existed (unknown). |
 
 **Rule:** `fsm_state`, `action`, `distress_alert`, `safe_branch*`, `fsm_reason_codes`, `reason_text` and `audit_entries` are copied from the safety layer's output (`Decision`, `ReasonCode`, `AuditEntry`). Neither the adapter nor the page may recompute them.
 
@@ -238,6 +241,7 @@ Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
 - Files are named **relative to `audio_root`**. `audio_root` stays **empty in the committed file**; a presenter sets it locally to a folder on their machine and does not commit that change. Absolute paths, `..`, `~` and backslashes are refused in scene files; no path is ever sent to the page.
 - The committed file has two fixture scenes: "sample call, NORMAL to HANDOFF" and "sample pair, same sentence".
 - A `fixture` scene plays anywhere. A `replay` scene needs `audio_root` and its session file. An `engine` scene needs `audio_root`, its files, and a server started with `--source engine` and a checkpoint (not `--live`): it runs new engines, on `configs/safety.yaml`, with the checkpoint that server already loaded. `/scenes` says why a scene cannot play, and N / P skip it with that reason.
+- **Local scenes:** `scripts/make_demo_call.py` writes `demo/scenes.local.json` (git-ignored) with three engine scenes, call-a / call-b / call-c, over the calls it builds in `demo/calls/` (git-ignored). When that file exists the server reads it instead of `demo/scenes.json`, which stays unchanged. See `docs/DEMO_RUNBOOK.md`.
 
 **Pair mode** (`&pair=1`, or `--audio-b`):
 - Section 1 shows both borrower lanes, each with its own state ribbon, and one shared agent lane.
@@ -264,7 +268,7 @@ Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
 - `prefers-reduced-motion` turns the paper's glide into a jump and makes scrolling instant.
 - No shadows, rounded corners or animations; the colours are the D2 palette only (a test checks this).
 - Long strings wrap; nothing is cut off with an ellipsis.
-- On a lost connection it shows "disconnected, retrying" and reconnects. The server replays the session from its start, and the page resets on `meta` / `restart`.
+- On a lost connection it shows "disconnected, retrying" and a plain note that the screen shows the last update received, and reconnects every 2 s. The server replays the session from its start, and the page resets on `meta` / `restart`.
 - After `end` it offers "run it again (R)" (POST `/restart`) when the session is restartable.
 - **Screen sizes:** section 1 fits 1366×768 and 1920×1080 in single-clip mode. This was checked in headless Chrome with those viewport sizes. A real browser window at 1366×768 has less height (tabs, address bar): press F for full screen.
 
