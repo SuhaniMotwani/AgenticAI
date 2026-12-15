@@ -29,7 +29,9 @@ import {
   renderAudit, renderClipSwitch, renderDeviations, renderDocket, renderEthicsLive, renderLegend, renderLimits,
   renderRatchet, renderScope, renderStripAction,
 } from "./js/panels.js";
+import { initPager } from "./js/pager.js";  // UI1: the paged layout
 import { readPalette } from "./js/patterns.js";
+import { probeToken, renderEthicsNote, renderEvidence, renderLockedChips, renderStored, setupProbe } from "./js/safety-panels.js";
 import { drawPlane } from "./js/plane.js";
 import { drawRoll } from "./js/roll.js";
 import {
@@ -81,6 +83,7 @@ let logUpdates = [];      // the updates behind the log lines (for the raw-JSON 
 let chartGeom = null;     // the time chart's columns (for the raw-JSON hover)
 let chartHover = -1;
 let guidance = null;      // /guidance: {guidance: {name: line}, allowed: {state: [actions]}}
+let pager = null;         // UI1: js/pager.js (one page per section); null when the page has no sections
 // browser input (only when the server runs --browser-input and put its token in this page)
 const token = pageToken(document);
 let liveInfo = null;      // /live/info
@@ -206,6 +209,7 @@ function renderPanels() {
   renderRatchet($("ratchet"), $("latch-note"), u);
   renderStripAction($("strip-action"), $("s-action"), $("s-reasons"), u);
   renderGuidance($("s-guidance"), u, guidance);  // the received action's line, for the agent only
+  renderLockedChips($("lock-chips"), u, guidance);  // D6: the received state's action set, from /guidance
   renderLiveStatus(u);
   renderDocket($("docket"), u);
   renderAudit($("audit"), auditTail(clip, 6), (e) => isFinalAudit(clip, e), (e) => auditReasonText(clip, e));
@@ -262,9 +266,18 @@ function renderEnd(note) {
   }
 }
 
+// UI2: the no-flag start fell back to SAMPLE DATA: the server's one line naming the missing file
+function renderStartNote(meta) {
+  const p = $("start-note");
+  const t = meta && typeof meta.start_note === "string" ? meta.start_note : "";
+  p.textContent = t;
+  p.hidden = !t;
+}
+
 function onNewSession(meta) {
   // the server replays a session from its start on every connect: a running take starts over too
   if (browserMode && tryTake) tryUpdates[tryTake] = [];
+  renderStartNote(meta);
   reset(store, meta);
   shownT = null;
   chartHover = -1;
@@ -563,6 +576,7 @@ function setPaused(on) {
 
 function jump(n) {
   const target = $(SECTIONS[n - 1]);
+  if (target && pager && pager.goTo(target.id)) return;  // UI1: show that page
   if (target) target.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "start" });
 }
 
@@ -642,6 +656,36 @@ function trackBarHeight() {
   new ResizeObserver(set).observe(bar);
 }
 
+// ------------------------------------------------------------------ D6: check it yourself
+function setupD6() {
+  fetch("/storage")
+    .then((r) => r.json())
+    .then((d) => renderStored($("stored-items"), $("stored-audit"), d))
+    .catch(() => renderStored($("stored-items"), $("stored-audit"), null));
+  fetch("/evidence")
+    .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+    .then(({ ok, d }) => renderEvidence($("evidence"), d, !ok))
+    .catch(() => renderEvidence($("evidence"), null, true));
+  const els = {
+    status: $("probe-status"), steps: $("probe-steps"), seq: $("probe-seq"), clear: $("probe-clear"),
+    asks: $("probe-asks"), state: $("probe-state"), allowed: $("probe-allowed"), request: $("probe-request"),
+    trace: $("probe-trace"), fuzz: $("probe-fuzz"), fuzzOut: $("probe-fuzz-out"),
+  };
+  fetch("/probe/info")
+    .then((r) => r.json())
+    .then((d) => setupProbe(els, probeToken(document), d))
+    .catch(() => setupProbe(els, "", null));
+}
+
+// ------------------------------------------------------------------ D7: the ethics and fairness note (section 6)
+function setupEthicsNote() {
+  const get = (url) => fetch(url)
+    .then((r) => r.json().then((d) => (r.ok ? d : { ...d, failed: true })))
+    .catch(() => null);
+  Promise.all([get("/ethics"), get("/evidence")])
+    .then(([note, ev]) => renderEthicsNote($("ethics-note"), $("ethics-fairness"), note, ev));
+}
+
 function start() {
   pal = readPalette();
   buildGauge($("gauge"));
@@ -650,6 +694,8 @@ function start() {
   for (const id of ["roll", "plane-1", "plane-2", "tchart", "pair-ribbon-a", "pair-ribbon-b", "pair-plane-a",
     "pair-plane-b"]) ro.observe($(id).parentElement);
   document.addEventListener("keydown", onKey);
+  // UI1: the paged layout; a page that is shown is redrawn with the existing drawing code
+  pager = initPager(document, { onShow() { needsDraw = true; panelsDirty = true; } });
   $("help-btn").addEventListener("click", () => setHelp($("help").hidden));
   $("help-close").addEventListener("click", () => { setHelp(false); $("help-btn").focus(); });
   $("explain-btn").addEventListener("click", () => setExplain(!explain));
@@ -663,6 +709,8 @@ function start() {
     .then((r) => r.json())
     .then((d) => { guidance = d && d.guidance && d.allowed ? d : null; panelsDirty = true; })
     .catch(() => { guidance = null; });
+  setupD6();
+  setupEthicsNote();
   setupBrowserInput();
   stream = connect(eventsUrl, {
     meta: onNewSession,

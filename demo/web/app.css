@@ -387,6 +387,7 @@ body[data-paused="true"] .sections-nav a, body[data-paused="true"] .sb-scene { d
 .ethics-live { border-left: 6px solid var(--ink); padding: 2px 0 4px 16px; }
 .ethics-live .figure { margin: 0 0 8px; line-height: 1.2; }
 .ethics-live .figure[data-signal="true"] { color: var(--signal); }
+.ethics-note { margin-top: 24px; }   /* D7 */
 
 /* 7. scope and limits */
 .scope-items { list-style: none; margin: 0 0 16px; padding: 0; font-size: 18px; }
@@ -422,6 +423,29 @@ button:disabled { cursor: default; color: var(--ink-soft); border-style: dashed;
 .try-it h3 { margin-top: 0; }
 .try-sentence { margin: 0 0 8px; font-size: 20px; }
 .try-it .note { margin-top: 8px; }
+
+/* ------------------------------------------------------------------ D6: locked actions, check it yourself */
+.lock-chips { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 6px; }
+.lock-chip { font-family: var(--mono); font-size: 16px; padding: 0 8px; border: 1px solid var(--ink); background: var(--paper-hi); color: var(--ink); }
+.lock-chip[data-locked="true"] { border-style: dashed; border-color: var(--ink-soft); background: var(--muted-wash); color: var(--ink-soft); }
+.lock-chip[data-locked="unknown"] { border-style: dotted; color: var(--ink-soft); }
+.check-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px 48px; align-items: start; margin-bottom: 16px; }
+.probe-panel { padding: 8px 14px; border: 2px solid var(--ink); background: var(--paper-hi); }
+.probe-panel h3 { margin-top: 0; }
+.probe-panel .live-controls { margin: 6px 0; }
+.probe-seq { margin: 6px 0; font-family: var(--mono); font-size: 16px; }
+.probe-out { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 14px; margin: 8px 0; font-size: 18px; }
+.probe-out dt { font-family: var(--mono); font-size: 16px; color: var(--ink-soft); }
+.probe-out dd { margin: 0; font-family: var(--mono); }
+.probe-request[data-refused="true"] { color: var(--signal); font-weight: 700; }
+.probe-trace { margin: 0; padding-left: 22px; font-family: var(--mono); font-size: 16px; max-height: 12em; overflow-y: auto; }
+.probe-fuzz { margin: 4px 0 0; font-family: var(--mono); font-size: 18px; }
+.stored-audit { margin: 0; font-family: var(--mono); font-size: 16px; }
+.evidence-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0 0 8px; font-size: 18px; }
+.evidence-list dd { margin: 0; font-family: var(--mono); }
+.evidence-list dd[data-pending="true"] { color: var(--ink-soft); }
+.evidence-table { border-collapse: collapse; font-size: 16px; }
+.evidence-table th, .evidence-table td { border: 1px solid var(--grid-major); padding: 2px 8px; text-align: left; }
 
 /* ------------------------------------------------------------------ help, errors */
 .help {
@@ -476,4 +500,124 @@ body[data-clips="2"] .screen-one { height: auto; grid-template-rows: auto auto 5
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   .stamp { transform: none; }
+}
+
+/* ------------------------------------------------------------------ UI1: the paged layout (js/pager.js) */
+/* Only with body.paged (set by the script): one section per full-screen page. The pages that are not
+   shown are hidden with visibility / opacity / pointer-events, never removed (ids and sessions stay).
+   The page turn: the old page turns away about its edge while the new one fades in (500 ms); a short
+   cross-fade only with reduced motion or without 3D transforms (below). */
+body.paged { --rail-w: 56px; height: 100vh; overflow: hidden; }
+body.paged main {
+  position: relative;
+  height: calc(100vh - var(--bar-h));
+  margin-right: var(--rail-w);
+  overflow: hidden;
+  overflow: clip;           /* nothing outside the current page can scroll it away */
+  perspective: 2200px;
+}
+body.paged .page {
+  position: absolute;
+  inset: 0;
+  height: auto;             /* the page is exactly the space under the bar; a taller page scrolls */
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 1;
+  transform-origin: left center;
+  backface-visibility: hidden;
+}
+body.paged .page:focus { outline: none; }
+body.paged .page[data-page-state="active"] {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  z-index: 2;
+  transition-property: opacity;
+  transition-duration: 500ms;
+  transition-timing-function: ease-in-out;
+}
+body.paged .page[data-page-state="leaving"] {
+  visibility: visible;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 3;
+  transform: rotateY(-90deg);
+  transition-property: transform, opacity;
+  transition-duration: 500ms;
+  transition-timing-function: ease-in-out;
+}
+body.paged .page[data-page-state="leaving"][data-dir="back"] { transform-origin: right center; transform: rotateY(90deg); }
+/* a new turn during a turn: the running one ends at once (never half turned) */
+body.paged .page[data-page-state][data-instant] { transition-property: none !important; }
+
+/* without 3D transforms: the cross-fade only */
+@supports not (transform: rotateY(1deg)) {
+  body.paged .page[data-page-state] { transition-property: opacity; transition-duration: 200ms; }
+  body.paged .page[data-page-state="leaving"], body.paged .page[data-page-state="leaving"][data-dir="back"] { transform: none; }
+}
+
+/* the slim header in the sticky bar: copies of the source stamp and the received state */
+.hdr { display: none; flex-wrap: wrap; align-items: center; gap: 2px 12px; font-size: 16px; }
+body.paged .hdr { display: flex; }
+.hdr-stamp {
+  font-family: var(--mono);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 0 8px;
+  border: 2px solid var(--ink);
+  color: var(--ink);
+  white-space: normal;      /* never truncated */
+  overflow-wrap: anywhere;
+}
+.hdr-stamp[data-kind="sample"] { color: var(--signal); border: 3px double var(--signal); }
+.hdr-stamp[data-kind="wait"] { color: var(--ink-soft); border-style: dashed; font-weight: 400; }
+.hdr-stamp[data-kind="replay"] { border-style: dashed; }
+.hdr-chip { white-space: nowrap; border: 1px solid var(--ink); background: var(--paper-hi); padding: 0 8px; }
+.hdr-chip b { font-family: var(--mono); font-weight: 700; }
+.hdr[data-signal="true"] .hdr-chip b { color: var(--signal); }
+
+/* UI2: the no-flag start fell back to SAMPLE DATA: which file is missing (never presented as live) */
+.start-note { font-family: var(--mono); font-size: 16px; color: var(--signal); border: 2px dashed var(--signal); padding: 2px 8px; margin: 4px 0; }
+
+/* the page rail: fixed on the right, one numbered button per page, the name on hover */
+.page-rail { display: none; }
+body.paged .page-rail {
+  position: fixed;
+  right: 8px;
+  top: calc(var(--bar-h) + 12px);
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.page-rail button { position: relative; min-width: 40px; padding: 2px 0; text-align: center; }
+.page-rail button[aria-current="page"] { background: var(--ink); color: var(--paper-hi); font-weight: 700; }
+.page-rail button:hover::after, .page-rail button:focus-visible::after {
+  content: attr(data-name);
+  position: absolute;
+  right: calc(100% + 8px);
+  top: 0;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border: var(--rule);
+  background: var(--paper-hi);
+  color: var(--ink);
+  font-weight: 400;
+  pointer-events: none;
+}
+
+/* reduced motion: the page turn is a 200 ms cross-fade, no turning */
+@media (prefers-reduced-motion: reduce) {
+  body.paged .page[data-page-state] {
+    transition-property: opacity !important;
+    transition-duration: 200ms !important;
+    transition-timing-function: ease-in-out !important;
+  }
+  body.paged .page[data-page-state="leaving"] { transform: none !important; }
+  body.paged .page[data-page-state][data-instant] { transition-property: none !important; }
 }

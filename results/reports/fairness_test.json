@@ -1,0 +1,399 @@
+{
+ "format": "vaani-fairness-v1",
+ "model": "main (run1b)",
+ "threshold": 0.5804,
+ "n_boot": 1000,
+ "seed": 1234,
+ "min_speakers": 5,
+ "groups": [
+  {
+   "family": "gender",
+   "group": "female",
+   "condition": "clean",
+   "speakers": 8,
+   "clips": 572,
+   "state_clips": 362,
+   "distress_clips": 461,
+   "distress_positive": 191,
+   "sufficient": true,
+   "metrics": {
+    "uar": {
+     "point": 0.8396327404479579,
+     "low": 0.7772892494873971,
+     "high": 0.909191666445829,
+     "n_valid": 1000
+    },
+    "recall": {
+     "point": 0.9528795811518325,
+     "low": 0.9264667182662539,
+     "high": 0.9811320754716981,
+     "n_valid": 1000
+    },
+    "fa": {
+     "point": 0.10740740740740741,
+     "low": 0.03587443946188341,
+     "high": 0.20230253539952378,
+     "n_valid": 1000
+    }
+   }
+  },
+  {
+   "family": "gender",
+   "group": "male",
+   "condition": "clean",
+   "speakers": 9,
+   "clips": 646,
+   "state_clips": 414,
+   "distress_clips": 524,
+   "distress_positive": 207,
+   "sufficient": true,
+   "metrics": {
+    "uar": {
+     "point": 0.7736001068980695,
+     "low": 0.6900256718184351,
+     "high": 0.8619577224306444,
+     "n_valid": 1000
+    },
+    "recall": {
+     "point": 0.7632850241545893,
+     "low": 0.6027990430622011,
+     "high": 0.9144791406834623,
+     "n_valid": 1000
+    },
+    "fa": {
+     "point": 0.12618296529968454,
+     "low": 0.06603695746933184,
+     "high": 0.2078529334730225,
+     "n_valid": 1000
+    }
+   }
+  },
+  {
+   "family": "corpus",
+   "group": "CREMA-D",
+   "condition": "clean",
+   "speakers": 13,
+   "clips": 1044,
+   "state_clips": 685,
+   "distress_clips": 865,
+   "distress_positive": 349,
+   "sufficient": true,
+   "metrics": {
+    "uar": {
+     "point": 0.7897519535680343,
+     "low": 0.7282693235590815,
+     "high": 0.8507700566907909,
+     "n_valid": 1000
+    },
+    "recall": {
+     "point": 0.8424068767908309,
+     "low": 0.7309857738903132,
+     "high": 0.9417391924976858,
+     "n_valid": 1000
+    },
+    "fa": {
+     "point": 0.12403100775193798,
+     "low": 0.06730152859960553,
+     "high": 0.18992248062015504,
+     "n_valid": 1000
+    }
+   }
+  },
+  {
+   "family": "corpus",
+   "group": "RAVDESS",
+   "condition": "clean",
+   "speakers": 4,
+   "clips": 174,
+   "state_clips": 91,
+   "distress_clips": 120,
+   "distress_positive": 49,
+   "sufficient": false,
+   "metrics": null
+  },
+  {
+   "family": "codec condition",
+   "group": "clean",
+   "condition": "both",
+   "speakers": 17,
+   "clips": 1218,
+   "state_clips": 776,
+   "distress_clips": 985,
+   "distress_positive": 398,
+   "sufficient": true,
+   "metrics": {
+    "uar": {
+     "point": 0.8049386776781191,
+     "low": 0.7489729740618166,
+     "high": 0.8606119210881709,
+     "n_valid": 1000
+    },
+    "recall": {
+     "point": 0.8542713567839196,
+     "low": 0.7510833333333333,
+     "high": 0.9395784269413453,
+     "n_valid": 1000
+    },
+    "fa": {
+     "point": 0.11754684838160136,
+     "low": 0.06517165777863243,
+     "high": 0.17555987460815045,
+     "n_valid": 1000
+    }
+   }
+  },
+  {
+   "family": "codec condition",
+   "group": "telephony",
+   "condition": "both",
+   "speakers": 17,
+   "clips": 926,
+   "state_clips": 570,
+   "distress_clips": 756,
+   "distress_positive": 219,
+   "sufficient": true,
+   "metrics": {
+    "uar": {
+     "point": 0.7149801144734957,
+     "low": 0.6407557096391115,
+     "high": 0.7945222458740485,
+     "n_valid": 1000
+    },
+    "recall": {
+     "point": 0.6484018264840182,
+     "low": 0.5173502225265321,
+     "high": 0.8024778299426186,
+     "n_valid": 1000
+    },
+    "fa": {
+     "point": 0.1154562383612663,
+     "low": 0.06971721808418499,
+     "high": 0.16888379613544646,
+     "n_valid": 1000
+    }
+   }
+  },
+  {
+   "family": "age band",
+   "group": "<30",
+   "condition": "clean",
+   "speakers": 6,
+   "clips": 471,
+   "state_clips": 308,
+   "distress_clips": 390,
+   "distress_positive": 154,
+   "sufficient": true,
+   "metrics": {
+    "uar": {
+     "point": 0.768987348932188,
+     "low": 0.6800564992257064,
+     "high": 0.8470786572059106,
+     "n_valid": 1000
+    },
+    "recall": {
+     "point": 0.8246753246753247,
+     "low": 0.6787878787878788,
+     "high": 0.9444634703196346,
+     "n_valid": 1000
+    },
+    "fa": {
+     "point": 0.13135593220338984,
+     "low": 0.059322033898305086,
+     "high": 0.2343893828451882,
+     "n_valid": 1000
+    }
+   }
+  },
+  {
+   "family": "age band",
+   "group": "30-49",
+   "condition": "clean",
+   "speakers": 6,
+   "clips": 491,
+   "state_clips": 323,
+   "distress_clips": 407,
+   "distress_positive": 167,
+   "sufficient": true,
+   "metrics": {
+    "uar": {
+     "point": 0.8321619812583668,
+     "low": 0.7435515873015873,
+     "high": 0.9238561388410786,
+     "n_valid": 1000
+    },
+    "recall": {
+     "point": 0.9401197604790419,
+     "low": 0.8848484848484849,
+     "high": 0.9821428571428571,
+     "n_valid": 1000
+    },
+    "fa": {
+     "point": 0.13333333333333333,
+     "low": 0.05,
+     "high": 0.23760416666666656,
+     "n_valid": 1000
+    }
+   }
+  },
+  {
+   "family": "age band",
+   "group": ">=50",
+   "condition": "clean",
+   "speakers": 1,
+   "clips": 82,
+   "state_clips": 54,
+   "distress_clips": 68,
+   "distress_positive": 28,
+   "sufficient": false,
+   "metrics": null
+  },
+  {
+   "family": "age band",
+   "group": "missing (no age in metadata)",
+   "condition": "clean",
+   "speakers": 4,
+   "clips": 174,
+   "state_clips": 91,
+   "distress_clips": 120,
+   "distress_positive": 49,
+   "sufficient": false,
+   "metrics": null
+  }
+ ],
+ "gaps": [
+  {
+   "family": "gender",
+   "gap": "female minus male",
+   "condition": "clean",
+   "speakers_a": 8,
+   "speakers_b": 9,
+   "sufficient": true,
+   "metrics": {
+    "uar": {
+     "point": 0.06603263354988842,
+     "low": -0.0450205543835571,
+     "high": 0.18645160215422596,
+     "n_valid": 1000,
+     "ci_includes_zero": true
+    },
+    "recall": {
+     "point": 0.18959455699724315,
+     "low": 0.03846658611973619,
+     "high": 0.3632402482099138,
+     "n_valid": 1000,
+     "ci_includes_zero": false
+    },
+    "fa": {
+     "point": -0.018775557892277125,
+     "low": -0.1319212194455016,
+     "high": 0.09206594768602185,
+     "n_valid": 1000,
+     "ci_includes_zero": true
+    }
+   }
+  },
+  {
+   "family": "corpus",
+   "gap": "RAVDESS minus CREMA-D",
+   "condition": "clean",
+   "speakers_a": 4,
+   "speakers_b": 13,
+   "sufficient": false,
+   "metrics": null
+  },
+  {
+   "family": "codec condition",
+   "gap": "telephony minus clean",
+   "condition": "both",
+   "speakers_a": 17,
+   "speakers_b": 17,
+   "sufficient": true,
+   "metrics": {
+    "uar": {
+     "point": -0.08995856320462337,
+     "low": -0.14285119660348447,
+     "high": -0.033490066957312395,
+     "n_valid": 1000,
+     "ci_includes_zero": false
+    },
+    "recall": {
+     "point": -0.2058695302999014,
+     "low": -0.2752575869762619,
+     "high": -0.11906635512145022,
+     "n_valid": 1000,
+     "ci_includes_zero": false
+    },
+    "fa": {
+     "point": -0.0020906100203350597,
+     "low": -0.03410587545474615,
+     "high": 0.031540317137292335,
+     "n_valid": 1000,
+     "ci_includes_zero": true
+    }
+   }
+  },
+  {
+   "family": "age band",
+   "gap": "30-49 minus <30",
+   "condition": "clean",
+   "speakers_a": 6,
+   "speakers_b": 6,
+   "sufficient": true,
+   "metrics": {
+    "uar": {
+     "point": 0.06317463232617881,
+     "low": -0.05226326165302102,
+     "high": 0.19784239123406638,
+     "n_valid": 999,
+     "ci_includes_zero": true
+    },
+    "recall": {
+     "point": 0.11544443580371722,
+     "low": -0.0273585963721006,
+     "high": 0.2811871448306572,
+     "n_valid": 999,
+     "ci_includes_zero": true
+    },
+    "fa": {
+     "point": 0.00197740112994349,
+     "low": -0.13610149130406873,
+     "high": 0.13023638861138861,
+     "n_valid": 999,
+     "ci_includes_zero": true
+    }
+   }
+  },
+  {
+   "family": "age band",
+   "gap": ">=50 minus <30",
+   "condition": "clean",
+   "speakers_a": 1,
+   "speakers_b": 6,
+   "sufficient": false,
+   "metrics": null
+  },
+  {
+   "family": "age band",
+   "gap": ">=50 minus 30-49",
+   "condition": "clean",
+   "speakers_a": 1,
+   "speakers_b": 6,
+   "sufficient": false,
+   "metrics": null
+  }
+ ],
+ "largest_recall_gap": {
+  "family": "codec condition",
+  "gap": "telephony minus clean",
+  "condition": "both",
+  "recall": {
+   "point": -0.2058695302999014,
+   "low": -0.2752575869762619,
+   "high": -0.11906635512145022,
+   "n_valid": 1000,
+   "ci_includes_zero": false
+  }
+ },
+ "source": "outputs/a2/predictions_test.csv.gz",
+ "source_sha256_16": "e4f77c1c3110e6af"
+}

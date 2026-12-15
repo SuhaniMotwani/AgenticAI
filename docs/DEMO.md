@@ -20,6 +20,18 @@ placeholder that prints the raw update stream.
 
 Run these from the repo root with the project `.venv`, then open `http://127.0.0.1:8765/`.
 
+**No `--source` (UI2, the live-checking default):** `.venv\Scripts\python scripts\run_demo.py`
+- The checkpoint is searched in this order: `--checkpoint` if given (it must hold `best.pt`; it is never swapped for another folder), then `models/release/`, then `models/checkpoints/run1b/seed_42/`. A folder counts when it holds `best.pt`.
+- The engine also needs the population statistics file that `configs/model.yaml baselining.population_stats_path` names (currently `data/processed/population_stats_train.json`; `scripts/compute_population_stats.py` writes it from the TRAIN split). The config is only read.
+- **Both found:** the real engine with `--browser-input`, `--model-input population` and `--safety-probe`. Recording stays off: the default never sets `--record`. The page opens on the live-checking page (page 1, the microphone and WAV upload controls), and the stamp is the one the server already sends for that source.
+- **Either missing:** the SAMPLE DATA fixture, exactly as `--source fixture`. The terminal prints one line, and page 1 shows one line, naming the missing file and where to put it. Sample data is never shown as live.
+- The console prints `open this in a browser: http://127.0.0.1:8765/` (or the `--port` given). No browser is opened automatically.
+- UI2b: after the checkpoint and the statistics file, the no-flag start checks (without loading anything; `HF_HUB_CACHE`, else `HF_HOME`/hub) that WavLM's `config.json` and a weights file are in the cache. If not, it starts the SAMPLE DATA fixture and prints, on the console and on page 1: "WavLM is not cached. With internet on, run once: ... then restart." Tests: `tests/test_demo_default_start_wavlm.py`.
+- WavLM (`microsoft/wavlm-base-plus`) must be in the local Hugging Face cache. The demo never downloads it (see "What the `engine` source needs"), so cache it once with internet on (`docs/DEMO_RUNBOOK.md`, "Once, the day before").
+- Release weights: trained on CREMA-D (ODbL 1.0 + DbCL 1.0) and RAVDESS (CC BY-NC-SA 4.0); for non-commercial research use, share-alike.
+- Every command with an explicit `--source` (the table below, the stage commands in `docs/DEMO_RUNBOOK.md`) behaves exactly as before.
+- Code: `src/vaani/demo/default_start.py`; tests: `tests/test_demo_default_start.py` (argument resolution only, no model).
+
 | Source | Command | Loads a model? | On screen |
 |---|---|---|---|
 | `fixture` | `python scripts/run_demo.py --source fixture` | no | **SAMPLE DATA** banner |
@@ -87,7 +99,7 @@ Each clip's sentence id is looked up in the metadata table by audio file name:
 | `POST /restart` | Starts the session again with new engine instances (not for `--live` or a recorded session) |
 | `?source=fixture` (`&pair=1`) | On `/events`, `/status` and `/restart`: use the **SAMPLE DATA** fixture session (one clip, or the pair) instead of the server's own session, whatever `--source` the server runs with. It is created on first use with the same `--fixture-seed`, `--fixture-seconds` and pacing options. On a `--source fixture` server with the same pair setting, it is the server's own session. |
 | `?scene=<id>` | On `/events`, `/status` and `/restart`: the session of that scene, created on first use (section 6). HTTP 404 with the reason when the scene cannot play here. `/status` then carries `"scene": {"id", "title"}`. |
-| `GET /guidance` | `{"guidance": <demo/agent_guidance.json>, "allowed": {state: [actions]}}`. The file is checked: exactly one non-empty line per action of the safety layer's action sets, plus `SAFE_BRANCH`. `allowed` is `ACTIONS_BY_STATE` from `safety/actions.py`. HTTP 500 with `guidance: null` when the file is wrong. |
+| `GET /guidance` | `{"guidance": <demo/agent_guidance.json>, "allowed": {state: [actions]}}`. The file is checked: exactly one non-empty line per action of the safety layer's action sets, plus `SAFE_BRANCH`. `allowed` is `ACTIONS_BY_STATE` from `safety/actions.py`, narrowed by `configs/safety.yaml` `allowed_actions` since D6 (section 5c). HTTP 500 with `guidance: null` when the file is wrong. |
 | `GET /live/info` | With `--browser-input`: the limits (16 kHz, 120 s, 0.5 s per chunk, 20 MB per file), the window length and the configured `min_confidence`. Otherwise `{"available": false}`. The token is never in it. |
 | `POST /live/start`, `/live/chunk`, `/live/stop`, `/live/upload` | `--browser-input` only (404 otherwise). Refused with 403 unless `Host` and `Origin` are this server at 127.0.0.1, `Sec-Fetch-Site` (when sent) is `same-origin`, and the `X-Vaani-Token` header carries the random per-run token the server writes into the served page. A body over the limit is refused (413) before it is read. One session at a time (409 `busy`); 409 `limit` past 120 s. |
 | `?source=browser` | On `/events` and `/status`: the browser-input session (the last one started, or an idle one). |
@@ -307,6 +319,44 @@ Nothing is loaded from outside `demo/web/`: no CDN, no web font, no icon set.
 The box filter failed the task's limit (state changes on at most 5% of clips), so D5b replaced it: a windowed sinc with Kaiser beta 5, 10 zero crossings on each side, cut-off 8 kHz, one tap set per output phase. It holds back about 0.6 ms of audio (30 input samples at 48 kHz) for the filter's look-ahead.
 
 `docs/LIVE_TRIAL.md` is the empty table for recording live trials (tester IDs only, no names, no audio).
+
+### 5c. D6
+
+Four additions, and two hardening checks from the independent safety review. Nothing else changes in normal use.
+
+**New routes** (127.0.0.1 only, like the others):
+
+| Route | Returns |
+|---|---|
+| `GET /probe/info` | The four step kinds, every action name of `safety/actions.py`, the config-narrowed action set per state, and whether `POST /probe` is on. The token is never in it. |
+| `POST /probe` | Only with `--safety-probe` (404 `off` otherwise). The same refusals as `/live/*`: `Host` and `Origin` must be this server at 127.0.0.1, `Sec-Fetch-Site` (when sent) `same-origin`, and `X-Vaani-Token` must carry the per-run token. That is the browser-input token when `--browser-input` is on, else a new random one made at start. The server writes it into the page's `<meta name="vaani-probe">` only with `--safety-probe`. Body (at most 4 KB): `{"kind": "steps", "steps": [...], "request": <action or null>}` or `{"kind": "fuzz"}`. |
+| `GET /storage` | Read only: `demo/what_is_stored.json` and the audit log's `enabled` and `dir`, read from `configs/safety.yaml` (a path that is not a plain relative one is sent as "(path hidden)"). |
+| `GET /evidence` | Read only: `demo/evidence.json`, checked against the items and fields of `demo/evidence.example.json`. When `evidence.json` is absent, the example is served instead (everything pending). |
+
+**1. Try to break the safety rule** (new unnumbered section "Check it yourself", below section 7). Every `POST /probe` builds a NEW `SafetyFSM` from `configs/safety.yaml`, read at that moment (`src/vaani/demo/rule_breaker.py`). It never touches the live session's FSM and creates no `AuditLog`, so nothing is written. The page sends the whole step list on every click, and the server replays it on a fresh FSM. The answer gives the final state, the actions it allows and one line per step. **ask for ACTION** checks the request against the final state: "REFUSED by the safety layer: …" when that state's typed enum has no such member (the code cannot name it), or when `allowed_actions` narrowed it away. **Run 1000 random sequences** runs a fixed-seed fuzz (seed 0) on fresh FSMs. Each sequence is 1 to 60 steps of hostile values, or rapid high/low flipping. It is checked with properties (1) to (5) of `tests/test_fuzz.py`, and the page prints "violations found: N". `tests/test_demo_probe.py` checks that this check and the test's own give the same answers, and that both catch that test's two broken FSM copies.
+
+**2. Locked actions** (section 1, under the guidance line). One chip per action of the safety layer, taken from the `/guidance` keys. A chip is greyed and labelled "locked" when the received `fsm_state`'s set in `/guidance` `allowed` does not contain it. The page names no action itself.
+
+**3. What is stored** (same section): the lines of `demo/what_is_stored.json` and the audit-log line from `/storage`.
+
+**4. Evidence** (same section): one line per item of `demo/evidence.json`. A value that is null or "pending" shows "pending"; a value a human wrote shows as written, with its `source_file`. The page never computes or fills a number. `demo/evidence.example.json` has the same keys. Note: `demo/evidence.json` is **not** covered by `.gitignore` (D6 does not edit it). The committed copy holds only nulls.
+
+**5. Replay check.** `read_session` refuses any line whose `action` is not a member of its `fsm_state`'s typed enum (`adapter.action_allowed_in_state`, using `ACTIONS_BY_STATE` read only). The message names the line, never the action.
+
+**6. Final guard, every source** (engine, replay, fixture, `--live`, browser microphone and upload). `Session._emit` runs the same check before an update is recorded or sent. On a failure the update is not sent, every later update of that session is refused, and the session ends with the error "safety guard: …".
+
+**7. `/guidance` `allowed`** is now the config-narrowed set (`resolve_allowed_actions` on `configs/safety.yaml` `allowed_actions`). The code's full sets are used when the file cannot be read. With the current config (all null) the answer is the same as before. The keys checked in `agent_guidance.json` are still the code's full sets.
+
+#### D6 assumptions and defaults
+- D6-1. `POST /probe` is off unless the server starts with `--safety-probe`. Without the flag the served page is byte-for-byte the same as before.
+- D6-2. The probe's step inputs are demo values, not model outputs. **high distress**: distress 1.0, confidence 0.9, good audio. **calm**: distress 0.0, confidence 0.9. **low confidence**: distress 0.0, confidence 0.0 (the safe branch). **bad audio**: no scores and `audio_quality_ok=False`, the same input the engine sends on bad audio. Steps are 1 s apart, at most 50 per request.
+- D6-3. The fuzz uses a fixed seed 0 and 1000 sequences, and the client cannot change either. Its random values follow the kinds in `tests/test_fuzz.py`, but `vulnerability_flag` is False in 6 of 10 steps so that more sequences reach the thresholds. Its timing is measured on each run and printed, never claimed in advance.
+- D6-4. Locked chips and `/probe/info` use the config-narrowed sets. The final guard and the replay check use the code's full sets, which are the same with the current config.
+- D6-5. The probe's `allowed` list is the final state's config-narrowed set.
+
+### Known behaviour
+- (a) `--live --record` stores 20 coarse peak values per window (`envelope_peaks`, not audio) in the session file under `logs\demo_sessions`. Never use `--record` on stage.
+- (b) A window with confidence below `min_confidence` whose smoothed distress is at or above the latch threshold can still latch. This is by design (safety-owner decision: rising is the protective direction).
 
 ### Manual checklist (Playwright is not installed, so there is no browser test in the suite)
 Run `python scripts/run_demo.py --source fixture`, open the page in Chrome or Edge with the developer tools console open, and tick:

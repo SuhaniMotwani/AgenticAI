@@ -1,0 +1,14 @@
+{
+  "format": "vaani-demo-ethics-v1",
+  "items": [
+    {"what": "Action types", "text": "Each safety state has its own action type in code (src/vaani/safety/actions.py). After the distress latch the only types are LatchAction (SLOW_EMPATHISE, HAND_OFF) and HandoffAction (HAND_OFF): they have no CONTINUE or OFFER_RESTRUCTURING member, so no escalation action can even be named after the latch."},
+    {"what": "Checked in code", "text": "The actions module refuses to load if a post-latch type ever gains an escalation member, and the safety configuration is refused unless every allowed action is of its own state's type (src/vaani/safety/fsm.py)."},
+    {"what": "Fairness", "text": "Fairness gaps are measured on the held-out TEST speakers by gender, age band and codec condition (clean or simulated telephony), with speaker-level bootstrap CIs (src/vaani/eval/fairness.py). The numbers below are shown as written in demo/evidence.json with their source file, and read \"pending\" until a human fills them. This page never calls a gap fair or unfair."}
+  ],
+  "fairness_keys": [
+    "fairness_distress_recall_gap_gender",
+    "fairness_uar_gap_gender",
+    "fairness_distress_recall_gap_age_30_49_vs_under_30",
+    "fairness_distress_recall_drop_phone"
+  ]
+}

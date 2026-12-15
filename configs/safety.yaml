@@ -43,7 +43,7 @@ threshold_provenance:
   source_file: outputs/joined_calibration_proposal.txt   # HUMAN: create by running scripts/calibrate_joined_calls.py and saving its output here
   chosen_on: validation       # must be: validation
   date: 2026-12-14
-  reviewed_by: null           # HUMAN: type your initials here
+  reviewed_by: SM           # HUMAN: type your initials here
 
 # CAUTION -> NORMAL relax rule (D5). DISTRESS_LATCH and HANDOFF never relax.
 caution_relax:

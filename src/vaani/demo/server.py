@@ -20,6 +20,20 @@ Routes:
                       the per-run token embedded in the served page. ``?source=browser`` on
                       /events and /status follows that session.
 
+D6 (additive):
+    GET  /probe/info  the four step kinds, every action name, the config-narrowed action set per state, and
+                      whether POST /probe is enabled (no token in it)
+    POST /probe       --safety-probe only: "try to break the safety rule" on a FRESH SafetyFSM built from
+                      configs/safety.yaml (never the live session's), or the fixed-seed fuzz
+                      (rule_breaker.py). Same-origin + the per-run token, as /live/*. Writes nothing.
+    GET  /storage     read only: what is stored (demo/what_is_stored.json) and the audit log's folder and
+                      on/off, read from configs/safety.yaml
+    GET  /evidence    read only: demo/evidence.json (demo/evidence.example.json, all pending, when absent)
+    GET  /ethics      read only (D7): demo/ethics_note.json, the fixed ethics and fairness note of section 6
+    Final guard (every source): an update whose action its fsm_state does not allow is never sent; the
+    session ends with an error instead (Session._emit).
+    /guidance ``allowed`` is the config-narrowed set (the code's sets when the config cannot be read).
+
 ``?source=fixture`` on /events, /status and /restart selects a SAMPLE DATA fixture session
 instead of the server's own session (``&pair=1`` for the two-clip fixture), whatever --source
 the server was started with, so the page can be built without a checkpoint. It is created on
@@ -51,18 +65,23 @@ import argparse
 import errno
 import hmac
 import json
+import math
 import re
+import secrets
 import socket
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from vaani.demo import adapter as A
+from vaani.demo import rule_breaker as R
+from vaani.demo.default_start import apply_default_start  # UI2: the no-flag start
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -91,6 +110,8 @@ class SessionInfo:
     # the fixture's SAMPLE value); None when not known (replay). Display text only.
     warmup_voiced_s: float | None = None
     scene: dict[str, Any] | None = None  # {"id", "title"} for a ?scene= session, else None
+    # UI2: the no-flag start fell back to the fixture: the line naming the missing file (sent only when set)
+    start_note: str | None = None
 
 
 class Session:
@@ -113,6 +134,7 @@ class Session:
         self._error: str | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._refused: str | None = None  # D6: set once the final guard stopped this session
 
     def set_recorder(self, factory: Callable[[], Any]) -> None:
         """Record the session (one file per session, so a recorded session cannot be restarted)."""
@@ -121,6 +143,11 @@ class Session:
 
     # ---- producer side
     def _emit(self, update: dict[str, Any], recorder: Any) -> None:
+        # D6 final guard, for every source: an update whose action its fsm_state does not allow is never
+        # recorded or sent; the session ends with an error (and every later update of it is refused too)
+        if self._refused is not None or not A.action_allowed_in_state(update.get("fsm_state"), update.get("action")):
+            self._refused = GUARD_ERROR
+            raise A.DemoError(GUARD_ERROR)
         A.dumps(update)  # strict JSON now, so a bad value fails here and not in a client
         if recorder is not None:
             recorder.write(update)
@@ -164,6 +191,7 @@ class Session:
         self.stop()
         with self._cond:
             self._updates, self._started, self._finished, self._error = [], False, False, None
+            self._refused = None
             self._generation += 1
             self._cond.notify_all()
         self.start()
@@ -195,7 +223,7 @@ class Session:
 
     def status(self) -> dict[str, Any]:
         with self._cond:
-            return {
+            out = {
                 "schema": A.SCHEMA, "mode": self.info.mode, "banner": self.info.banner,
                 "sample": self.info.banner == A.SAMPLE_BANNER, "live": self.info.live,
                 "started": self._started, "finished": self._finished, "error": self._error,
@@ -203,6 +231,9 @@ class Session:
                 "notes": self.info.notes, "limits": list(A.LIMITS), "warmup_voiced_s": self.info.warmup_voiced_s,
                 "scene": self.info.scene,
             }
+            if self.info.start_note is not None:  # UI2: only for the no-flag start's fixture fallback
+                out["start_note"] = self.info.start_note
+            return out
 
     def updates(self) -> list[dict[str, Any]]:
         with self._cond:
@@ -307,10 +338,138 @@ def read_guidance(path: Path) -> dict[str, str]:
     return data
 
 
+# ============================================================================ D6: guard, probe, storage, evidence
+GUARD_ERROR = ("safety guard: an update whose action is not allowed in its safety state was stopped before reaching "
+               "the page; the session ended")
+PROBE_OFF = "the safety probe is not enabled on this server (start it with --safety-probe)"
+PROBE_MAX_BYTES = 4096
+DRAIN_MAX_BYTES = 64 * 1024  # D6c: a refused POST body up to this size is read and discarded before the reply
+DRAIN_TIMEOUT_S = 1.0  # D6c: a body that does not arrive within this time is not waited for (connection closed)
+STORED_FORMAT = "vaani-demo-stored-v1"
+EVIDENCE_FORMAT = "vaani-demo-evidence-v1"
+ETHICS_FORMAT = "vaani-demo-ethics-v1"  # D7
+PATH_HIDDEN = "(path hidden)"
+
+
+def narrowed_allowed_actions(configs_dir: Path) -> dict[str, list[str]]:
+    """The action set per state after configs/safety.yaml ``allowed_actions`` narrowing (read only); the code's
+    full sets (:func:`allowed_actions_by_state`) when the file cannot be read or resolved."""
+    try:
+        return R.allowed_by_state(R.read_safety_yaml(configs_dir))
+    except Exception:  # noqa: BLE001 - unreadable config: the code's sets, as before D6
+        return allowed_actions_by_state()
+
+
+def probe_info(configs_dir: Path, enabled: bool) -> dict[str, Any]:
+    """GET /probe/info: what the page needs for the probe panel and the locked-action chips (no token)."""
+    error = None
+    try:
+        allowed = R.allowed_by_state(R.read_safety_yaml(configs_dir))
+    except Exception as exc:  # noqa: BLE001 - shown as one line; the chips fall back to the code's sets
+        allowed, error = allowed_actions_by_state(), page_message(f"{type(exc).__name__}: {exc}", [configs_dir])
+    return {"available": enabled, "why": None if enabled else PROBE_OFF,
+            "steps": [{"kind": k, "label": R.STEP_LABELS[k]} for k in R.STEP_KINDS], "actions": list(R.ALL_ACTIONS),
+            "allowed": allowed, "config_error": error, "fuzz_sequences": R.FUZZ_SEQUENCES}
+
+
+def read_stored(path: Path) -> dict[str, Any]:
+    """demo/what_is_stored.json, checked: a format tag and a list of {"what", "text"} lines."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise A.DemoError(f"demo/what_is_stored.json is missing or not valid JSON ({type(exc).__name__})") from exc
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or data.get("format") != STORED_FORMAT or not isinstance(items, list) or not all(
+            isinstance(it, dict) and set(it) == {"what", "text"} and all(isinstance(v, str) and v.strip()
+                                                                          for v in it.values()) for it in items):
+        raise A.DemoError(f"demo/what_is_stored.json must have \"format\": \"{STORED_FORMAT}\" and items "
+                          "[{\"what\", \"text\"}]")
+    return data
+
+
+def storage_info(configs_dir: Path, stored_path: Path) -> dict[str, Any]:
+    """GET /storage (read only): the audit log's folder and on/off from configs/safety.yaml, and what is stored.
+
+    The folder is sent as written in the config when it is a plain relative path, else as "(path hidden)".
+    """
+    from vaani.safety.audit_log import AuditLogConfig  # read only: the engine's own reading of the block
+
+    audit: dict[str, Any] = {"enabled": None, "dir": None, "error": None}
+    try:
+        cfg = AuditLogConfig.from_dict(R.read_safety_yaml(configs_dir))
+        audit["enabled"] = cfg.enabled
+        if cfg.dir is not None:
+            d = cfg.dir.as_posix()
+            audit["dir"] = d if relative_path_ok(d) else PATH_HIDDEN
+    except Exception as exc:  # noqa: BLE001 - one line for the page
+        audit["error"] = page_message(f"{type(exc).__name__}: {exc}", [configs_dir])
+    try:
+        stored, stored_error = read_stored(stored_path), None
+    except A.DemoError as exc:
+        stored, stored_error = None, str(exc)
+    return {"audit_log": audit, "stored": stored, "stored_error": stored_error}
+
+
+def _evidence_value_ok(v: Any) -> bool:
+    if v is None or isinstance(v, str):
+        return True
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    return math.isfinite(v)
+
+
+def read_evidence(path: Path, example_path: Path) -> dict[str, Any]:
+    """demo/evidence.json checked against the keys of demo/evidence.example.json (the example, all pending,
+    when evidence.json is absent). Values: null, a string ("pending" included), a finite number, or for
+    ``columns`` / ``rows`` a list. The page shows "pending" for null and "pending"; it never fills a value."""
+    def load(p: Path) -> Any:
+        try:
+            return json.loads(Path(p).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise A.DemoError(f"demo/{Path(p).name} is missing or not valid JSON ({type(exc).__name__})") from exc
+
+    example = load(example_path)
+    data = load(path) if Path(path).is_file() else example
+    for name, d in ((Path(example_path).name, example), (Path(path).name, data)):
+        if not isinstance(d, dict) or d.get("format") != EVIDENCE_FORMAT or not isinstance(d.get("items"), dict):
+            raise A.DemoError(f"demo/{name} must have \"format\": \"{EVIDENCE_FORMAT}\" and an \"items\" object")
+    want = {k: set(v) for k, v in example["items"].items() if isinstance(v, dict)}
+    got = {k: set(v) if isinstance(v, dict) else None for k, v in data["items"].items()}
+    if got != want:
+        raise A.DemoError("demo/evidence.json must have exactly the items and fields of demo/evidence.example.json")
+    for key, item in data["items"].items():
+        for field_name, v in item.items():
+            ok = isinstance(v, list) or v is None if field_name in ("columns", "rows") else _evidence_value_ok(v)
+            if not ok:
+                raise A.DemoError(f"demo/evidence.json {key}.{field_name}: null, a string or a finite number only")
+    return {"format": EVIDENCE_FORMAT, "file": Path(path).name if Path(path).is_file() else Path(example_path).name,
+            "note": data.get("note"), "items": data["items"]}
+
+
+def read_ethics_note(path: Path) -> dict[str, Any]:
+    """D7: demo/ethics_note.json, checked: a format tag, a list of {"what", "text"} lines and the
+    ``fairness_keys`` (demo/evidence.json item names) whose values the page shows as served. Fixed text only:
+    no number is filled here or on the page."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise A.DemoError(f"demo/ethics_note.json is missing or not valid JSON ({type(exc).__name__})") from exc
+    items = data.get("items") if isinstance(data, dict) else None
+    keys = data.get("fairness_keys") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or data.get("format") != ETHICS_FORMAT or not isinstance(items, list) or not all(
+            isinstance(it, dict) and set(it) == {"what", "text"} and all(isinstance(v, str) and v.strip()
+                                                                          for v in it.values()) for it in items) \
+            or not isinstance(keys, list) or not all(isinstance(k, str) and k for k in keys):
+        raise A.DemoError(f"demo/ethics_note.json must have \"format\": \"{ETHICS_FORMAT}\", items "
+                          "[{\"what\", \"text\"}] and fairness_keys [names]")
+    return {"format": ETHICS_FORMAT, "items": items, "fairness_keys": keys}
+
+
 # ============================================================================ HTTP
 LIVE_PATHS = ("/live/start", "/live/chunk", "/live/stop", "/live/upload")
 TOKEN_HEADER = "X-Vaani-Token"
 TOKEN_META = b'<meta name="vaani-live" content="">'
+PROBE_META = b'<meta name="vaani-probe" content="">'  # D6: filled only with --safety-probe
 _LIVE_HTTP = {"busy": 409, "limit": 409, "not_running": 409, "bad_chunk": 400, "bad_wav": 415}
 
 _PLACEHOLDER ="""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>VAANI-Safe demo</title>
@@ -338,7 +497,8 @@ class DemoServer(ThreadingHTTPServer):
 
     def __init__(self, port: int, session: Session, web_dir: Path, scenes_path: Path, host: str = HOST,
                  fixture_factory: Callable[[bool], Session] | None = None, scope_path: Path | None = None,
-                 browser: Any = None, guidance_path: Path | None = None) -> None:
+                 browser: Any = None, guidance_path: Path | None = None, configs_dir: Path | None = None,
+                 probe: bool = False) -> None:
         if host != HOST:
             raise ValueError(f"the demo server binds to {HOST} only")
         self.session = session
@@ -348,6 +508,16 @@ class DemoServer(ThreadingHTTPServer):
         # demo/agent_guidance.json (beside demo/web/ unless given)
         self.guidance_path = Path(guidance_path) if guidance_path is not None else \
             self.web_dir.parent / "agent_guidance.json"
+        # D6: configs/ (read only) for /probe, /storage and /guidance; demo/ files beside demo/web/
+        self.configs_dir = Path(configs_dir) if configs_dir is not None else self.web_dir.parent.parent / "configs"
+        self.stored_path = self.web_dir.parent / "what_is_stored.json"
+        self.evidence_path = self.web_dir.parent / "evidence.json"
+        self.evidence_example_path = self.web_dir.parent / "evidence.example.json"
+        self.ethics_path = self.web_dir.parent / "ethics_note.json"  # D7
+        # D6: POST /probe needs the per-run token: the browser-input one when there is one, else a new one
+        self.probe_token: str | None = None
+        if probe:
+            self.probe_token = browser.token if browser is not None else secrets.token_urlsafe(32)
         self.browser = browser  # browser_input.BrowserInput or None (then every /live/ route is refused)
         self._fixture_factory = fixture_factory
         self.realtime = True  # pacing of replay scenes (main() sets it from --realtime)
@@ -425,6 +595,7 @@ class DemoServer(ThreadingHTTPServer):
 class _Handler(BaseHTTPRequestHandler):
     server: DemoServer
     protocol_version = "HTTP/1.1"
+    _body_unread = False  # D6c: True when a POST body was too large to drain (the reply says Connection: close)
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - quiet console (no paths, no ids)
         return
@@ -436,6 +607,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if self._body_unread:
+            self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -443,9 +616,64 @@ class _Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, obj: Any) -> None:
         self._send(code, json.dumps(obj, ensure_ascii=True, allow_nan=False).encode("ascii"), "application/json")
 
+    def _drain(self) -> None:
+        """D6c: read and discard a POST body that will not be used, so that closing the connection
+        does not reset it before the client has read the reply (WinError 10053/10054). A body whose
+        declared length is invalid, chunked or above DRAIN_MAX_BYTES is NOT read: the connection is
+        closed and the reply carries "Connection: close"; so is a body that does not arrive within
+        DRAIN_TIMEOUT_S (a client that sent the headers only). Call it only before the body was read."""
+        raw = self.headers.get("Content-Length")
+        try:
+            n = 0 if raw is None else int(raw)
+        except ValueError:
+            n = -1
+        if self.headers.get("Transfer-Encoding") or n < 0 or n > DRAIN_MAX_BYTES:
+            self._body_unread = True
+            self.close_connection = True
+            return
+        if n == 0:
+            return
+        old = self.connection.gettimeout()
+        self.connection.settimeout(DRAIN_TIMEOUT_S)
+        try:
+            while n > 0:
+                chunk = self.rfile.read1(n)
+                if not chunk:
+                    break
+                n -= len(chunk)
+        except OSError:  # includes the timeout: stop waiting, close after the reply
+            self._body_unread = True
+            self.close_connection = True
+        finally:
+            self.connection.settimeout(old)
+
+    def _refuse(self, code: int, obj: Any) -> None:
+        """D6c: an early refusal or error on a POST route: drain the unread body, then the same reply."""
+        self._drain()
+        self._json(code, obj)
+
     # ---- routes
     def do_HEAD(self) -> None:  # noqa: N802
         self.do_GET()
+
+    def _unsupported(self) -> None:
+        """D6d: PUT, DELETE, PATCH and OPTIONS have no route. Drain the unused body with the POST rules
+        (``_drain``), then send the standard library's own 501 reply, unchanged (it says "Connection: close")."""
+        self._body_unread = False
+        self._drain()
+        self.send_error(HTTPStatus.NOT_IMPLEMENTED, "Unsupported method (%r)" % self.command)
+
+    def do_PUT(self) -> None:  # noqa: N802
+        self._unsupported()
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._unsupported()
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        self._unsupported()
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self._unsupported()
 
     def _session(self) -> tuple[Session | None, str | None]:
         """(session, None) or (None, why): the server's session, the SAMPLE fixture session for
@@ -478,6 +706,20 @@ class _Handler(BaseHTTPRequestHandler):
             return self._scope()
         if path == "/guidance":
             return self._guidance()
+        if path == "/probe/info":  # D6
+            return self._json(200, probe_info(self.server.configs_dir, self.server.probe_token is not None))
+        if path == "/storage":  # D6, read only
+            return self._json(200, storage_info(self.server.configs_dir, self.server.stored_path))
+        if path == "/evidence":  # D6, read only
+            try:
+                return self._json(200, read_evidence(self.server.evidence_path, self.server.evidence_example_path))
+            except A.DemoError as exc:
+                return self._json(500, {"error": str(exc), "items": None})
+        if path == "/ethics":  # D7, read only
+            try:
+                return self._json(200, read_ethics_note(self.server.ethics_path))
+            except A.DemoError as exc:
+                return self._json(500, {"error": str(exc), "items": None, "fairness_keys": None})
         if path == "/live/info":
             hub = self.server.browser
             return self._json(200, hub.info() if hub is not None else
@@ -485,11 +727,15 @@ class _Handler(BaseHTTPRequestHandler):
         return self._static(path)
 
     def do_POST(self) -> None:  # noqa: N802
+        self._body_unread = False
         path = urlsplit(self.path).path
         if path in LIVE_PATHS:
             return self._live_post(path)
+        if path == "/probe":  # D6
+            return self._probe_post()
         if path != "/restart":
-            return self._json(404, {"error": "not found"})
+            return self._refuse(404, {"error": "not found"})
+        self._drain()  # D6c: /restart takes no body; any sent is discarded before the reply
         session, why = self._session()
         if session is None:
             return self._json(404, {"error": why})
@@ -527,7 +773,7 @@ class _Handler(BaseHTTPRequestHandler):
             lines = read_guidance(self.server.guidance_path)
         except A.DemoError as exc:
             return self._json(500, {"error": str(exc), "guidance": None, "allowed": None})
-        return self._json(200, {"guidance": lines, "allowed": allowed_actions_by_state()})
+        return self._json(200, {"guidance": lines, "allowed": narrowed_allowed_actions(self.server.configs_dir)})
 
     # ---- browser input (microphone chunks, WAV upload): same origin + the page's per-run token
     def _trusted(self, token: str) -> bool:
@@ -544,10 +790,10 @@ class _Handler(BaseHTTPRequestHandler):
         hub = self.server.browser
         if hub is None:
             self.close_connection = True
-            return self._json(404, {"error": "browser input is not enabled on this server", "code": "off"})
+            return self._refuse(404, {"error": "browser input is not enabled on this server", "code": "off"})
         if not self._trusted(hub.token):
             self.close_connection = True
-            return self._json(403, {"error": "refused", "code": "refused"})
+            return self._refuse(403, {"error": "refused", "code": "refused"})
         limit = {"/live/chunk": B.max_chunk_bytes(hub.sample_rate), "/live/upload": B.MAX_UPLOAD_BYTES}.get(
             path, B.MAX_CONTROL_BYTES)
         try:
@@ -555,11 +801,11 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             n = -1
         if n < 0 or n > limit:
-            self.close_connection = True  # the body is not read
+            self.close_connection = True  # the body is not used (D6c: drained up to DRAIN_MAX_BYTES)
             msg = "the file is larger than 20 MB" if path == "/live/upload" and n > limit else \
                 f"a chunk may hold at most {B.MAX_CHUNK_S:g} s of audio" if path == "/live/chunk" and n > limit else \
                 "the request needs a valid Content-Length"
-            return self._json(411 if n < 0 else 413, {"error": msg, "code": "too_large" if n >= 0 else "refused"})
+            return self._refuse(411 if n < 0 else 413, {"error": msg, "code": "too_large" if n >= 0 else "refused"})
         body = self.rfile.read(n) if n else b""
         try:
             if path == "/live/chunk":
@@ -579,6 +825,43 @@ class _Handler(BaseHTTPRequestHandler):
         finally:
             del body  # the request's audio is not kept by the handler
 
+    # ---- D6: try to break the safety rule (same origin + the per-run token; a fresh FSM; writes nothing)
+    def _probe_post(self) -> None:
+        token = self.server.probe_token
+        if token is None:
+            self.close_connection = True
+            return self._refuse(404, {"error": PROBE_OFF, "code": "off"})
+        try:
+            n = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            n = -1
+        if n < 0 or n > PROBE_MAX_BYTES:
+            self.close_connection = True  # the body is not used (D6c: drained up to DRAIN_MAX_BYTES)
+            return self._refuse(411 if n < 0 else 413,
+                                {"error": "the request needs a small JSON body", "code": "refused"})
+        raw = self.rfile.read(n) if n else b""  # at most 4 KB, read before any answer so the connection ends cleanly
+        if not self._trusted(token):
+            self.close_connection = True
+            return self._json(403, {"error": "refused", "code": "refused"})
+        try:
+            req = json.loads(raw.decode("utf-8")) if raw else None
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            req = None
+        if not isinstance(req, dict) or req.get("kind") not in ("steps", "fuzz"):
+            return self._json(400, {"error": "the body must be {\"kind\": \"steps\" or \"fuzz\", ...}", "code": "bad"})
+        try:
+            cfg = R.fresh_config(self.server.configs_dir)  # a NEW FSM config per request, from configs/safety.yaml
+        except Exception as exc:  # noqa: BLE001 - the FSM refuses to start: one plain line
+            msg = page_message(f"the safety layer refused to start: {type(exc).__name__}: {exc}",
+                               [self.server.configs_dir])
+            return self._json(500, {"error": msg, "code": "config"})
+        if req["kind"] == "fuzz":
+            return self._json(200, R.fuzz(cfg))
+        try:
+            return self._json(200, R.run_steps(cfg, req.get("steps"), req.get("request")))
+        except R.ProbeError as exc:
+            return self._json(400, {"error": str(exc), "code": "bad"})
+
     def _static(self, path: str) -> None:
         root = self.server.web_dir
         rel = unquote(path).lstrip("/") or "index.html"
@@ -590,6 +873,9 @@ class _Handler(BaseHTTPRequestHandler):
             body = target.read_bytes()
             if rel == "index.html" and self.server.browser is not None:  # the per-run token, in the page only
                 body = body.replace(TOKEN_META, f'<meta name="vaani-live" content="{self.server.browser.token}">'
+                                    .encode("ascii"), 1)
+            if rel == "index.html" and self.server.probe_token is not None:  # D6: --safety-probe only
+                body = body.replace(PROBE_META, f'<meta name="vaani-probe" content="{self.server.probe_token}">'
                                     .encode("ascii"), 1)
             return self._send(200, body, ctype)
         if rel == "index.html":
@@ -652,12 +938,14 @@ def next_free_port(port: int, tries: int = PORT_SCAN) -> int | None:
 
 def make_server(port: int, session: Session, web_dir: Path, scenes_path: Path,
                 fixture_factory: Callable[[bool], Session] | None = None,
-                scope_path: Path | None = None, browser: Any = None) -> DemoServer:
+                scope_path: Path | None = None, browser: Any = None, configs_dir: Path | None = None,
+                probe: bool = False) -> DemoServer:
     """Bind on 127.0.0.1:port, or raise DemoError naming the next free port. ``scope_path``
-    defaults to scope.json beside the scenes file; ``browser`` is the --browser-input hub."""
+    defaults to scope.json beside the scenes file; ``browser`` is the --browser-input hub.
+    D6: ``configs_dir`` (read only; default configs/ beside demo/) and ``probe`` (--safety-probe)."""
     try:
         return DemoServer(port, session, web_dir, scenes_path, fixture_factory=fixture_factory, scope_path=scope_path,
-                          browser=browser)
+                          browser=browser, configs_dir=configs_dir, probe=probe)
     except OSError as exc:
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", -1), errno.EACCES) or "in use" in str(exc):
             nxt = next_free_port(port)
@@ -667,9 +955,22 @@ def make_server(port: int, session: Session, web_dir: Path, scenes_path: Path,
 
 
 # ============================================================================ command line
+DEFAULT_START_HELP = (
+    "No --source (UI2, vaani/demo/default_start.py): the checkpoint is searched as --checkpoint, then "
+    "models/release/, then models/checkpoints/run1b/seed_42/ (a folder holding best.pt), and the population "
+    "statistics file is the one configs/model.yaml baselining.population_stats_path names. Both found: the real "
+    "engine with --browser-input, --model-input population and --safety-probe, never --record. Either missing: "
+    "the SAMPLE DATA fixture, with one line naming the missing file. WavLM (microsoft/wavlm-base-plus) must be in "
+    "the local Hugging Face cache: the demo never downloads it, so cache it once with internet on "
+    "(docs/DEMO_RUNBOOK.md). Explicit --source commands are unchanged. Open http://127.0.0.1:8765/ (or the --port "
+    "given).")
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
-    ap = argparse.ArgumentParser(prog="run_demo.py", description="VAANI-Safe local demo server (127.0.0.1 only).")
-    ap.add_argument("--source", required=True, choices=("engine", "replay", "fixture"))
+    ap = argparse.ArgumentParser(prog="run_demo.py", description="VAANI-Safe local demo server (127.0.0.1 only).",
+                                 epilog=DEFAULT_START_HELP)
+    ap.add_argument("--source", default=None, choices=("engine", "replay", "fixture"),
+                    help="omit for the live-checking default (see below); an explicit --source behaves as before")
     ap.add_argument("--audio", type=Path, help="engine: borrower audio file (mono, or 2-channel per streaming.yaml)")
     ap.add_argument("--audio-b", type=Path, help="engine: second clip of a matched-text pair (own engine and call)")
     ap.add_argument("--checkpoint", type=Path, help="engine: models/checkpoints/<run>/seed_<S>")
@@ -699,6 +1000,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     ap.add_argument("--error-page", action="store_true",
                     help="if the source cannot start (missing file, bad checkpoint, no microphone, ...), keep "
                          "serving the page with that one-line message instead of exiting (exit code 2 on Ctrl+C)")
+    ap.add_argument("--safety-probe", action="store_true",
+                    help="D6: enable POST /probe ('try to break the safety rule' and the fixed-seed fuzz) on a FRESH "
+                         "safety state machine from configs/safety.yaml; the live session is never touched")
     ap.add_argument("--configs-dir", type=Path, help=argparse.SUPPRESS)
     return ap.parse_args(argv)
 
@@ -961,7 +1265,9 @@ def prepare(args: argparse.Namespace, root: Path) -> tuple[Session, DemoServer, 
             session.set_recorder(lambda: A.SessionRecorder(path, header))
             print(f"recording to {path.name} (folder {A.SESSIONS_DIR.as_posix()} unless a folder was given)")
         server = make_server(args.port, session, root / "demo" / "web", scenes,
-                             fixture_factory=fixture_factory(args, root), browser=session.browser_input)
+                             fixture_factory=fixture_factory(args, root), browser=session.browser_input,
+                             configs_dir=args.configs_dir or root / "configs",
+                             probe=bool(getattr(args, "safety_probe", False)))
         server.realtime = args.realtime
         return session, server, False
     except A.DemoError as exc:
@@ -982,10 +1288,16 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
     """Exit codes: 0 stopped normally (Ctrl+C); 2 an input or setting is missing/invalid."""
     args = parse_args(argv)
     root = Path(root) if root is not None else Path(__file__).resolve().parents[3]
+    default = apply_default_start(args, root)  # UI2: None when --source was given (nothing changes then)
+    if default is not None:
+        print(default.terminal_line(root))
     prepared = prepare(args, root)
     if prepared is None:
         return 2
     session, server, startup_error = prepared
+    if default is not None and default.page_line() is not None and not startup_error:
+        line = str(default.page_line())  # UI2b: the WavLM caching command holds no local path: as written
+        session.info.start_note = line if default.page_raw else page_message(line, [args.configs_dir, root])
     scenes = server.scenes_path
     if scenes.name != "scenes.json":
         print(f"scenes: demo/{scenes.name}")
@@ -995,6 +1307,8 @@ def main(argv: Sequence[str] | None = None, *, root: Path | None = None) -> int:
         print(f"VAANI-Safe demo: the source did not start; the page at {url} shows why (Ctrl+C to stop)")
     else:
         print(f"VAANI-Safe demo ({session.info.mode}){banner} on {url} (127.0.0.1 only; Ctrl+C to stop)")
+    if default is not None:
+        print(f"open this in a browser: {url}")
     if args.autostart:
         session.start()
     try:

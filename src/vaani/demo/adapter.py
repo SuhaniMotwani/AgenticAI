@@ -41,7 +41,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 import numpy as np
 import yaml
 
-from vaani.safety.actions import SafetyState
+from vaani.safety.actions import ACTIONS_BY_STATE, SafetyState
 from vaani.safety.audit_log import AuditEntry, AuditLog, AuditLogConfig
 from vaani.safety.fsm import FSMInput, SafetyConfig, SafetyFSM
 from vaani.safety.reason_codes import ReasonCodeConfig, format_reasons, top_reasons
@@ -344,6 +344,18 @@ class SessionRecorder:
                 self._fh.close()
 
 
+REPLAY_ACTION_REFUSED = ("the recorded action is not one that its recorded safety state allows; the session file "
+                         "was changed or is damaged, so it is not replayed")
+
+
+def action_allowed_in_state(state: Any, action: Any) -> bool:
+    """D6: True only if ``state`` names a SafetyState and ``action`` names a member of THAT state's typed
+    action enum (safety/actions.py ``ACTIONS_BY_STATE``, read only). Anything else is False."""
+    if not isinstance(state, str) or not isinstance(action, str) or state not in SafetyState.__members__:
+        return False
+    return action in ACTIONS_BY_STATE[SafetyState[state]].__members__
+
+
 def read_session(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """(header, updates) of a session file; refuses anything that is not one."""
     p = Path(path)
@@ -366,6 +378,8 @@ def read_session(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             u["final_partial_window"] = None  # recorded before the key existed: unknown, not False
         elif u["final_partial_window"] not in (True, False):
             raise DemoError(f"line {i}: final_partial_window must be true or false")
+        if not action_allowed_in_state(u.get("fsm_state"), u.get("action")):  # D6: never replay a forbidden action
+            raise DemoError(f"line {i}: {REPLAY_ACTION_REFUSED}")
     return header, updates
 
 

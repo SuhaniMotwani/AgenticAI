@@ -1,0 +1,19 @@
+{
+  "format": "vaani-demo-evidence-v1",
+  "note": "Filled by a human from real output files only. Every value null or \"pending\" shows as pending. Name the file each number was read from in source_file.",
+  "items": {
+    "test_uar_main": {"label": "Test UAR, main model (95% CI)", "value": null, "ci_low": null, "ci_high": null, "source_file": null},
+    "telephony_uar": {"label": "Telephony UAR", "value": null, "source_file": null},
+    "distress_recall": {"label": "Distress recall", "value": null, "source_file": null},
+    "false_alarm_rate": {"label": "Distress false-alarm rate", "value": null, "source_file": null},
+    "heldout_call_table": {"label": "Held-out call-level table", "columns": null, "rows": null, "source_file": null},
+    "latency_p50_ms": {"label": "Latency p50 (ms)", "value": null, "source_file": null},
+    "latency_p95_ms": {"label": "Latency p95 (ms)", "value": null, "source_file": null},
+    "krippendorff_alpha": {"label": "Krippendorff alpha, self-labelled data", "value": null, "source_file": null},
+    "n_speakers": {"label": "Number of speakers", "value": null, "source_file": null},
+    "fairness_distress_recall_gap_gender": {"label": "Fairness: distress recall gap, female minus male, clean TEST clips (95% CI)", "value": null, "ci_low": null, "ci_high": null, "source_file": null},
+    "fairness_uar_gap_gender": {"label": "Fairness: UAR gap, female minus male, clean TEST clips (95% CI)", "value": null, "ci_low": null, "ci_high": null, "source_file": null},
+    "fairness_distress_recall_gap_age_30_49_vs_under_30": {"label": "Fairness: distress recall gap, age 30-49 minus under 30, clean TEST clips (95% CI)", "value": null, "ci_low": null, "ci_high": null, "source_file": null},
+    "fairness_distress_recall_drop_phone": {"label": "Fairness: distress recall, simulated telephony minus clean TEST clips (95% CI)", "value": null, "ci_low": null, "ci_high": null, "source_file": null}
+  }
+}

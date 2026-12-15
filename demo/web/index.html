@@ -8,6 +8,8 @@
 <link rel="icon" href="data:,">
 <!-- the local server writes its per-run token here when browser input is on (empty otherwise) -->
 <meta name="vaani-live" content="">
+<!-- D6: the local server writes its per-run token here only with --safety-probe (empty otherwise) -->
+<meta name="vaani-probe" content="">
 <link rel="stylesheet" href="app.css">
 <script type="module" src="app.js"></script>
 </head>
@@ -22,6 +24,11 @@
     <span id="sb-distress-item" class="sb-item" title="smoothed distress probability sent to the safety layer; not calibrated"><span class="sb-k">distress (smoothed, uncalibrated)</span><b id="sb-distress">n/a</b></span>
     <span id="sb-paused" class="sb-paused" hidden>PAUSED: display frozen, the call continues (Space)</span>
   </p>
+  <!-- UI1: the slim header of the paged layout, on every page: copies of the source stamp and the received safety state (read only) -->
+  <span id="hdr" class="hdr" data-signal="false">
+    <span id="hdr-stamp" class="hdr-stamp" data-kind="wait">source: waiting</span>
+    <span class="hdr-chip"><span class="sb-k">current state</span><b id="hdr-state">n/a</b></span>
+  </span>
   <nav class="sections-nav" aria-label="sections">
     <a href="#live-call"><span class="num">1</span>live</a>
     <a href="#voice-map"><span class="num">2</span>voice map</a>
@@ -36,7 +43,7 @@
 
 <main>
 <!-- ============================================================ 1. the first screen -->
-<section id="live-call" class="screen-one" data-section="1" aria-labelledby="live-title">
+<section id="live-call" class="screen-one page" data-section="1" aria-labelledby="live-title">
   <header class="strip">
     <div class="wordmark">
       <h1>VAANI-Safe</h1>
@@ -64,6 +71,8 @@
   <div class="live-head">
     <h2 id="live-title"><span class="num">1</span>Live call</h2>
     <p id="warmup" class="note"></p>
+    <!-- UI2: only when run_demo.py had no --source and fell back to SAMPLE DATA: which file is missing -->
+    <p id="start-note" class="start-note" role="status" hidden></p>
     <div id="session-end" class="session-end"></div>
     <!-- browser input (server started with --browser-input): microphone or a WAV file, in memory only -->
     <div id="live-input" class="live-input" hidden>
@@ -130,13 +139,15 @@
         <span class="label">reason codes, verbatim</span>
         <ul id="s-reasons" class="reasons"><li>n/a</li></ul>
         <div id="s-guidance" class="guidance" aria-live="polite" hidden></div>
+        <!-- D6: every action of the safety layer; those the received state does not allow are marked locked -->
+        <div id="lock-chips" class="lock-chips" aria-label="actions, locked when the received safety state does not allow them" hidden></div>
       </div>
     </div>
   </div>
 </section>
 
 <!-- ============================================================ 2. voice map -->
-<section id="voice-map" class="sec" data-section="2" aria-labelledby="voice-title">
+<section id="voice-map" class="sec page" data-section="2" aria-labelledby="voice-title">
   <h2 id="voice-title"><span class="num">2</span>Voice map</h2>
   <p class="sec-note">Arousal (up: activated, down: calm) against valence (left: negative, right: positive). The latest point and a 20 s trail, as received.</p>
   <div id="planes" class="planes" data-n="1">
@@ -162,7 +173,7 @@
 </section>
 
 <!-- ============================================================ 3. audit trail -->
-<section id="audit-trail" class="sec" data-section="3" aria-labelledby="audit-title">
+<section id="audit-trail" class="sec page" data-section="3" aria-labelledby="audit-title">
   <h2 id="audit-title"><span class="num">3</span>Audit trail<span id="audit-clip" class="sec-clip"></span></h2>
   <div class="audit-grid">
     <div class="docket-panel">
@@ -190,7 +201,7 @@
 </section>
 
 <!-- ============================================================ 4. the machine room -->
-<section id="under-the-hood" class="sec" data-section="4" aria-labelledby="hood-title">
+<section id="under-the-hood" class="sec page" data-section="4" aria-labelledby="hood-title">
   <h2 id="hood-title"><span class="num">4</span>Under the hood<span id="hood-clip" class="sec-clip"></span></h2>
   <p class="sec-note">Each update as the engine reports it: its stages and their times, the caller's baseline, the safety state. A stage or a value the source did not report reads "n/a".</p>
   <div class="hood-head">
@@ -223,7 +234,7 @@
 </section>
 
 <!-- ============================================================ 5. matched-text pair -->
-<section id="same-sentence" class="sec" data-section="5" aria-labelledby="pair-title">
+<section id="same-sentence" class="sec page" data-section="5" aria-labelledby="pair-title">
   <h2 id="pair-title"><span class="num">5</span>Same sentence, different voice</h2>
   <p class="sec-note">Two recordings of the same sentence. Only the sentence id code is shown, never the words.</p>
   <!-- Try it yourself (browser input only): two takes of one fixed sentence; scores only, kept in this page -->
@@ -260,7 +271,7 @@
 </section>
 
 <!-- ============================================================ 6. the ethics panel -->
-<section id="handoff" class="sec" data-section="6" aria-labelledby="handoff-title">
+<section id="handoff" class="sec page" data-section="6" aria-labelledby="handoff-title">
   <h2 id="handoff-title"><span class="num">6</span>How distress becomes a human handoff</h2>
   <div class="ethics-grid">
     <ol class="ethics">
@@ -280,10 +291,16 @@
       <ul id="e-reasons" class="reasons"><li>n/a</li></ul>
     </div>
   </div>
+  <!-- D7: the ethics and fairness note, fixed text from demo/ethics_note.json; numbers only from demo/evidence.json -->
+  <div class="ethics-note">
+    <h3>Ethics and fairness note <span class="label">demo/ethics_note.json and demo/evidence.json, as written; "pending" until a human fills a number</span></h3>
+    <ul id="ethics-note" class="scope-items"><li>reading demo/ethics_note.json</li></ul>
+    <div id="ethics-fairness" class="evidence"><p>reading demo/evidence.json</p></div>
+  </div>
 </section>
 
 <!-- ============================================================ 7. scope and limits -->
-<section id="scope" class="sec" data-section="7" aria-labelledby="scope-title">
+<section id="scope" class="sec page" data-section="7" aria-labelledby="scope-title">
   <h2 id="scope-title"><span class="num">7</span>Scope and limits</h2>
   <div class="scope-grid">
     <div>
@@ -301,7 +318,48 @@
     </div>
   </div>
 </section>
+
+<!-- ============================================================ D6: check it yourself (not a numbered section) -->
+<section id="check-it" class="sec page" aria-labelledby="check-title">
+  <h2 id="check-title">Check it yourself</h2>
+  <div class="check-grid">
+    <div id="probe-panel" class="probe-panel">
+      <h3>Try to break the safety rule <span class="label">a NEW safety state machine from configs/safety.yaml on the server; the live call is never touched and nothing is written</span></h3>
+      <p id="probe-status" class="note"></p>
+      <div id="probe-steps" class="live-controls" role="group" aria-label="feed a step"></div>
+      <p class="probe-seq"><span class="label">steps so far</span> <span id="probe-seq">none</span> <button id="probe-clear" type="button">clear</button></p>
+      <div id="probe-asks" class="live-controls" role="group" aria-label="ask for an action"></div>
+      <dl class="probe-out">
+        <dt>state</dt><dd id="probe-state">n/a</dd>
+        <dt>allowed actions</dt><dd id="probe-allowed">n/a</dd>
+        <dt>request</dt><dd id="probe-request" class="probe-request" data-refused="false">n/a</dd>
+      </dl>
+      <ol id="probe-trace" class="probe-trace" aria-label="steps and the safety layer's answers"></ol>
+      <div class="live-controls"><button id="probe-fuzz" type="button" disabled>Run random sequences</button></div>
+      <p id="probe-fuzz-out" class="probe-fuzz" aria-live="polite"></p>
+    </div>
+    <div class="stored-panel">
+      <h3>What is stored <span class="label">demo/what_is_stored.json, as written</span></h3>
+      <ul id="stored-items" class="scope-items"><li>reading demo/what_is_stored.json</li></ul>
+      <p id="stored-audit" class="stored-audit"></p>
+    </div>
+  </div>
+  <h3>Evidence <span class="label">demo/evidence.json, filled by a human from real output files; "pending" until then</span></h3>
+  <div id="evidence" class="evidence"><p>reading demo/evidence.json</p></div>
+</section>
 </main>
+
+<!-- UI1: the page rail of the paged layout (js/pager.js): one button per page, the page name on hover -->
+<nav id="page-rail" class="page-rail" aria-label="pages">
+  <button type="button" data-page="live-call" data-name="live call" title="page 1: live call">1</button>
+  <button type="button" data-page="voice-map" data-name="voice map" title="page 2: voice map">2</button>
+  <button type="button" data-page="audit-trail" data-name="audit trail" title="page 3: audit trail">3</button>
+  <button type="button" data-page="under-the-hood" data-name="under the hood" title="page 4: under the hood">4</button>
+  <button type="button" data-page="same-sentence" data-name="same sentence, different voice" title="page 5: same sentence, different voice">5</button>
+  <button type="button" data-page="handoff" data-name="how distress becomes a handoff" title="page 6: how distress becomes a handoff">6</button>
+  <button type="button" data-page="scope" data-name="scope and limits" title="page 7: scope and limits">7</button>
+  <button type="button" data-page="check-it" data-name="check it yourself" title="page 8: check it yourself">8</button>
+</nav>
 
 <div id="help" class="help" role="dialog" aria-modal="false" aria-labelledby="help-title" hidden>
   <h3 id="help-title">Keys</h3>
@@ -311,6 +369,8 @@
     <dt>R</dt><dd>restart the session (when the source allows it)</dd>
     <dt>F</dt><dd>full screen on / off</dd>
     <dt>1 to 7</dt><dd>jump to that section</dd>
+    <dt>arrows, Page Up / Page Down</dt><dd>next / previous page (a tall page scrolls first)</dd>
+    <dt>Home / End</dt><dd>first / last page</dd>
     <dt>E</dt><dd>jump to the ethics panel (section 6)</dd>
     <dt>M</dt><dd>jump to the machine room (section 4)</dd>
     <dt>?</dt><dd>this help (Esc closes it)</dd>

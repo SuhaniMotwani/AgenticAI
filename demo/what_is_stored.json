@@ -1,0 +1,10 @@
+{
+  "format": "vaani-demo-stored-v1",
+  "items": [
+    {"what": "Audio", "text": "Audio is processed in memory and is not saved."},
+    {"what": "Local log", "text": "A local audit log keeps only safety states, actions, the confidence score and reason codes, one line per update. No audio, no words, no names."},
+    {"what": "Network", "text": "Nothing is sent anywhere: the server listens on 127.0.0.1 only and makes no outbound call."},
+    {"what": "This page", "text": "The page keeps the scores it received in memory until it is reset or reloaded."},
+    {"what": "--record with live input", "text": "If --record is used with live input, 20 coarse volume peak values per window are saved in the session file under logs/demo_sessions. They are not audio. Never use --record on stage."}
+  ]
+}

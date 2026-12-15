@@ -1,0 +1,312 @@
+PROVISIONAL: acted speech, few speakers, clip level
+partition evaluated: VALIDATION (phase 1); the test split files were not opened
+
+DEFINITIONS
+- window: one 3 s model input every 1 s, assembled as in training (isolated clip, zero-padded tail, Branch B from a fresh baseline per window = population input); only usable windows (voiced, enough real samples) count, as in training validation.
+- clip: state = argmax of the MEAN state probabilities over the clip's windows; arousal/valence = MEAN; distress = MAXIMUM over windows of sigmoid(distress_logit) ('raw'), or the maximum of the engine's EMA (alpha 0.3, state reset per clip) ('ema0.3').
+- state: UAR, per-class recall and macro-F1 over the four TRAINED classes (calm, stressed, angry, distressed); chance UAR 0.25. The model's prediction is the argmax over all seven heads (as in training validation and the engine): a prediction on an untrained head is a miss (last confusion column).
+- distress (labels are a PROXY): ONE threshold per model at a 5% per-clip false-alarm rate, chosen on CLEAN VALIDATION clips only (vaani.eval.calibration.operating_point), applied unchanged to clean AND telephony; masked rows excluded. A threshold re-chosen on telephony validation is shown only as a secondary row (re-calibrated per condition, not deployable).
+- telephony coverage: each condition is scored on its OWN usable clips (counts stated); a PAIRED comparison uses only the clips usable in both conditions.
+- CIs: speaker-level percentile bootstrap, 1000 resamples, seed 1234, 95%; speakers drawn with replacement, all of a speaker's items move together; the distress threshold is held fixed in resamples.
+- every table says whether its numbers are per CLIP or per WINDOW.
+
+MODELS AND PIPELINE
+- main (run1b): run1b/seed_42 best epoch 20 sha256:fee062aa4946 | branches both | shared inference loader
+- ablation: no adversaries: abl_no_adv/seed_42 best epoch 17 sha256:6ad3d6eaedea | branches both | shared inference loader
+- ablation: Branch B only: abl_b_only/seed_42 best epoch 13 sha256:5e4b6509c91a | branches b_only | loaded in the script with the loader's checks; zero Branch A embedding
+- ablation: no contrastive loss: PENDING (no abl_no_contrastive/seed_42/best.pt when the tool ran)
+- ablation: Branch A (WavLM) only: PENDING (no abl_a_only/seed_42/best.pt when the tool ran)
+parity run1b (clean VALIDATION windows vs training predictions_val.csv): training rows 1662, evaluated rows 1662, matched 1662; max |difference| over state logits, arousal, valence, distress logit 1.69e-02; max |distress probability difference| 2.72e-03; state argmax agreement 0.9988 (training ran WavLM in fp16 autocast on GPU; this runs float32 on CPU)
+parity abl_no_adv (clean VALIDATION windows vs training predictions_val.csv): training rows 1662, evaluated rows 1662, matched 1662; max |difference| over state logits, arousal, valence, distress logit 1.65e-02; max |distress probability difference| 3.07e-03; state argmax agreement 1.0000 (training ran WavLM in fp16 autocast on GPU; this runs float32 on CPU)
+parity abl_b_only (clean VALIDATION windows vs training predictions_val.csv): training rows 1662, evaluated rows 1662, matched 1662; max |difference| over state logits, arousal, valence, distress logit 4.05e-03; max |distress probability difference| 2.48e-04; state argmax agreement 1.0000 (training ran WavLM in fp16 autocast on GPU; this runs float32 on CPU)
+- B0 majority class: always the most frequent trained state among TRAIN clips: stressed (TRAIN clip counts: calm 955, stressed 1022, angry 1022, distressed 1020; a tie goes to the earlier state in calm, stressed, angry, distressed)
+- B1 eGeMAPS + LR (clean training): 90 eGeMAPS deviations from TRAIN population statistics (fresh baseline per window, missing -> 0); 4719 TRAIN windows, clean audio, 4019 clips; multinomial logistic regression, class_weight balanced, lbfgs, max_iter 5000. C chosen ONCE on clean VALIDATION clip UAR from [0.01, 0.1, 1.0, 10.0]: C=0.01 UAR 0.643, C=0.1 UAR 0.665, C=1 UAR 0.671, C=10 UAR 0.678 -> C = 10
+- B1b eGeMAPS + LR (telephony-augmented training): 90 eGeMAPS deviations from TRAIN population statistics (fresh baseline per window, missing -> 0); 4133 TRAIN windows, 2046 of 4019 clips telephony-augmented by the pipeline's own draw (probability 0.5, run seed 42, epoch 0); multinomial logistic regression, class_weight balanced, lbfgs, max_iter 5000. C chosen ONCE on clean VALIDATION clip UAR from [0.01, 0.1, 1.0, 10.0]: C=0.01 UAR 0.664, C=0.1 UAR 0.667, C=1 UAR 0.675, C=10 UAR 0.669 -> C = 1
+
+COVERAGE (evaluated partition; each condition is scored on its OWN usable clips)
+- clean: clips in split 1388, usable 1315, dropped 73 (no voiced window); windows 1834, used 1662, dropped unvoiced 172, too short 0
+    CREMA-D: usable clips 1143
+    RAVDESS: usable clips 172
+- telephony: clips in split 1388, usable 1147, dropped 241 (no voiced window); windows 1834, used 1423, dropped unvoiced 411, too short 0; codecs (clips): g711_alaw 689, g711_mulaw 699
+    CREMA-D: usable clips 1013
+    RAVDESS: usable clips 134
+- paired subset (usable in BOTH conditions): 1147 clips, 18 speakers
+- telephony chain (configs/telephony.yaml, as in training): 8000 Hz, band-pass 300-3400 Hz, codec drawn per clip from ['g711_mulaw', 'g711_alaw'], pink noise at SNR 10-30 dB drawn per clip, seed 1234 + clip id; applied in memory
+- pooled, clean (clip level): clips 1315, speakers 18, trained-state label 837, arousal rows 1315, valence rows 1315, distress defined 1064, distress MASKED (excluded) 251
+- CREMA-D, clean (clip level): clips 1143, speakers 14, trained-state label 751, arousal rows 1143, valence rows 1143, distress defined 947, distress MASKED (excluded) 196
+- RAVDESS, clean (clip level): clips 172, speakers 4, trained-state label 86, arousal rows 172, valence rows 172, distress defined 117, distress MASKED (excluded) 55
+- arousal/valence labels are DERIVED from the acted categories; distress labels are a PROXY
+- smoothed variant: EMA alpha 0.3 (configs/safety.yaml smoothing: method ema, ema_alpha 0.3)
+
+TABLE 1. STATE, PER CLIP, each condition on its own usable clips (UAR, macro-F1, per-class recall; [95% CI]; chance UAR 0.25)
+model | condition | corpus | clips (speakers) | UAR | macro-F1 | recall calm | recall stressed | recall angry | recall distressed
+B0 majority class | clean | pooled | 837 (18) | 0.250 [0.250-0.250] | 0.105 [0.103-0.109] | 0.000 [0.000-0.000] | 1.000 [1.000-1.000] | 0.000 [0.000-0.000] | 0.000 [0.000-0.000]
+B0 majority class | clean | CREMA-D | 751 (14) | 0.250 [0.250-0.250] | 0.103 [0.102-0.103] | 0.000 [0.000-0.000] | 1.000 [1.000-1.000] | 0.000 [0.000-0.000] | 0.000 [0.000-0.000]
+B0 majority class | clean | RAVDESS | 86 (4) | 0.250 [0.250-0.250] | 0.126 [0.118-0.138] | 0.000 [0.000-0.000] | 1.000 [1.000-1.000] | 0.000 [0.000-0.000] | 0.000 [0.000-0.000]
+B1 eGeMAPS + LR (clean training) | clean | pooled | 837 (18) | 0.678 [0.630-0.725] | 0.665 [0.612-0.711] | 0.835 [0.730-0.925] | 0.529 [0.384-0.677] | 0.868 [0.757-0.954] | 0.481 [0.380-0.575]
+B1 eGeMAPS + LR (clean training) | clean | CREMA-D | 751 (14) | 0.675 [0.617-0.729] | 0.664 [0.600-0.718] | 0.833 [0.714-0.923] | 0.515 [0.337-0.673] | 0.852 [0.740-0.954] | 0.497 [0.393-0.602]
+B1 eGeMAPS + LR (clean training) | clean | RAVDESS | 86 (4) | 0.690 [0.605-0.796] | 0.634 [0.456-0.749] | 0.875 [0.667-1.000] | 0.621 [0.308-0.900] | 0.969 [0.906-1.000] | 0.294 [0.200-0.333]
+B1b eGeMAPS + LR (telephony-augmented training) | clean | pooled | 837 (18) | 0.675 [0.634-0.714] | 0.664 [0.620-0.705] | 0.824 [0.702-0.918] | 0.507 [0.372-0.637] | 0.842 [0.731-0.930] | 0.529 [0.409-0.650]
+B1b eGeMAPS + LR (telephony-augmented training) | clean | CREMA-D | 751 (14) | 0.678 [0.629-0.726] | 0.670 [0.616-0.717] | 0.827 [0.708-0.923] | 0.505 [0.328-0.658] | 0.837 [0.719-0.944] | 0.544 [0.414-0.679]
+B1b eGeMAPS + LR (telephony-augmented training) | clean | RAVDESS | 86 (4) | 0.624 [0.409-0.725] | 0.584 [0.410-0.684] | 0.750 [0.000-1.000] | 0.517 [0.345-0.688] | 0.875 [0.719-1.000] | 0.353 [0.182-0.667]
+ablation: Branch B only | clean | pooled | 837 (18) | 0.667 [0.613-0.719] | 0.657 [0.601-0.706] | 0.773 [0.647-0.885] | 0.525 [0.379-0.665] | 0.851 [0.728-0.942] | 0.519 [0.377-0.667]
+ablation: Branch B only | clean | CREMA-D | 751 (14) | 0.667 [0.608-0.727] | 0.658 [0.599-0.714] | 0.792 [0.655-0.905] | 0.505 [0.328-0.655] | 0.842 [0.714-0.954] | 0.528 [0.372-0.684]
+ablation: Branch B only | clean | RAVDESS | 86 (4) | 0.587 [0.432-0.769] | 0.599 [0.397-0.786] | 0.375 [0.000-0.750] | 0.655 [0.385-0.875] | 0.906 [0.812-1.000] | 0.412 [0.083-0.778]
+ablation: no adversaries | clean | pooled | 837 (18) | 0.774 [0.726-0.817] | 0.762 [0.710-0.808] | 0.909 [0.826-0.970] | 0.704 [0.588-0.806] | 0.930 [0.846-0.988] | 0.552 [0.395-0.689]
+ablation: no adversaries | clean | CREMA-D | 751 (14) | 0.784 [0.737-0.829] | 0.774 [0.724-0.823] | 0.935 [0.851-0.988] | 0.706 [0.568-0.814] | 0.918 [0.832-0.990] | 0.575 [0.422-0.735]
+ablation: no adversaries | clean | RAVDESS | 86 (4) | 0.590 [0.393-0.764] | 0.592 [0.370-0.759] | 0.375 [0.000-0.750] | 0.690 [0.308-1.000] | 1.000 [1.000-1.000] | 0.294 [0.000-0.600]
+main (run1b) | clean | pooled | 837 (18) | 0.776 [0.727-0.820] | 0.766 [0.712-0.813] | 0.903 [0.819-0.970] | 0.677 [0.567-0.781] | 0.939 [0.857-0.991] | 0.586 [0.422-0.729]
+main (run1b) | clean | CREMA-D | 751 (14) | 0.787 [0.739-0.836] | 0.779 [0.728-0.829] | 0.929 [0.839-0.988] | 0.686 [0.542-0.796] | 0.929 [0.842-0.995] | 0.606 [0.446-0.762]
+main (run1b) | clean | RAVDESS | 86 (4) | 0.587 [0.424-0.765] | 0.596 [0.394-0.759] | 0.375 [0.000-0.750] | 0.621 [0.231-0.938] | 1.000 [1.000-1.000] | 0.353 [0.083-0.750]
+B0 majority class | telephony | pooled | 711 (18) | 0.250 [0.250-0.250] | 0.106 [0.100-0.111] | 0.000 [0.000-0.000] | 1.000 [1.000-1.000] | 0.000 [0.000-0.000] | 0.000 [0.000-0.000]
+B0 majority class | telephony | CREMA-D | 644 (14) | 0.250 [0.250-0.250] | 0.104 [0.097-0.109] | 0.000 [0.000-0.000] | 1.000 [1.000-1.000] | 0.000 [0.000-0.000] | 0.000 [0.000-0.000]
+B0 majority class | telephony | RAVDESS | 67 (4) | 0.250 [0.250-0.250] | 0.124 [0.115-0.129] | 0.000 [0.000-0.000] | 1.000 [1.000-1.000] | 0.000 [0.000-0.000] | 0.000 [0.000-0.000]
+B1 eGeMAPS + LR (clean training) | telephony | pooled | 711 (18) | 0.514 [0.475-0.548] | 0.471 [0.422-0.509] | 0.199 [0.116-0.291] | 0.236 [0.153-0.327] | 0.726 [0.590-0.845] | 0.895 [0.834-0.951]
+B1 eGeMAPS + LR (clean training) | telephony | CREMA-D | 644 (14) | 0.516 [0.477-0.553] | 0.469 [0.421-0.507] | 0.196 [0.110-0.294] | 0.213 [0.124-0.298] | 0.754 [0.608-0.888] | 0.902 [0.833-0.959]
+B1 eGeMAPS + LR (clean training) | telephony | RAVDESS | 67 (4) | 0.527 [0.389-0.666] | 0.474 [0.349-0.581] | 0.333 [0.000-0.500] | 0.409 [0.000-0.643] | 0.548 [0.500-0.600] | 0.818 [0.714-1.000]
+B1b eGeMAPS + LR (telephony-augmented training) | telephony | pooled | 711 (18) | 0.610 [0.572-0.652] | 0.601 [0.566-0.640] | 0.745 [0.643-0.840] | 0.576 [0.461-0.692] | 0.850 [0.761-0.927] | 0.271 [0.200-0.351]
+B1b eGeMAPS + LR (telephony-augmented training) | telephony | CREMA-D | 644 (14) | 0.607 [0.564-0.651] | 0.600 [0.558-0.641] | 0.747 [0.636-0.847] | 0.544 [0.413-0.661] | 0.851 [0.755-0.939] | 0.287 [0.216-0.369]
+B1b eGeMAPS + LR (telephony-augmented training) | telephony | RAVDESS | 67 (4) | 0.604 [0.507-0.723] | 0.532 [0.410-0.643] | 0.667 [0.500-1.000] | 0.818 [0.500-1.000] | 0.839 [0.613-1.000] | 0.091 [0.000-0.500]
+ablation: Branch B only | telephony | pooled | 711 (18) | 0.613 [0.571-0.656] | 0.596 [0.551-0.641] | 0.789 [0.697-0.867] | 0.524 [0.420-0.627] | 0.898 [0.793-0.973] | 0.241 [0.160-0.325]
+ablation: Branch B only | telephony | CREMA-D | 644 (14) | 0.610 [0.567-0.658] | 0.595 [0.550-0.647] | 0.791 [0.703-0.873] | 0.497 [0.389-0.603] | 0.897 [0.782-0.985] | 0.254 [0.171-0.350]
+ablation: Branch B only | telephony | RAVDESS | 67 (4) | 0.597 [0.395-0.722] | 0.546 [0.377-0.729] | 0.667 [0.000-1.000] | 0.727 [0.375-0.929] | 0.903 [0.806-1.000] | 0.091 [0.000-0.500]
+ablation: no adversaries | telephony | pooled | 711 (18) | 0.737 [0.698-0.778] | 0.733 [0.687-0.778] | 0.870 [0.783-0.942] | 0.733 [0.658-0.798] | 0.925 [0.833-0.986] | 0.421 [0.276-0.564]
+ablation: no adversaries | telephony | CREMA-D | 644 (14) | 0.744 [0.704-0.789] | 0.741 [0.698-0.791] | 0.880 [0.784-0.949] | 0.740 [0.644-0.821] | 0.913 [0.811-0.985] | 0.443 [0.306-0.598]
+ablation: no adversaries | telephony | RAVDESS | 67 (4) | 0.549 [0.409-0.682] | 0.547 [0.375-0.730] | 0.333 [0.000-0.500] | 0.682 [0.500-0.769] | 1.000 [1.000-1.000] | 0.182 [0.000-0.500]
+main (run1b) | telephony | pooled | 711 (18) | 0.751 [0.710-0.797] | 0.747 [0.701-0.796] | 0.882 [0.797-0.952] | 0.712 [0.627-0.784] | 0.920 [0.821-0.986] | 0.489 [0.342-0.640]
+main (run1b) | telephony | CREMA-D | 644 (14) | 0.759 [0.717-0.809] | 0.758 [0.713-0.811] | 0.892 [0.800-0.957] | 0.728 [0.632-0.816] | 0.908 [0.796-0.985] | 0.508 [0.366-0.672]
+main (run1b) | telephony | RAVDESS | 67 (4) | 0.549 [0.409-0.780] | 0.550 [0.374-0.821] | 0.333 [0.000-0.500] | 0.591 [0.375-0.714] | 1.000 [1.000-1.000] | 0.273 [0.000-1.000]
+ablation: no contrastive loss | pending
+ablation: Branch A (WavLM) only | pending
+
+TABLE 2. AROUSAL / VALENCE CCC, PER CLIP (clip value = mean over windows; labels DERIVED) [95% CI]
+model | condition | corpus | arousal rows | CCC arousal | valence rows | CCC valence
+ablation: Branch B only | clean | pooled | 1315 | 0.630 [0.565-0.694] | 1315 | 0.180 [0.136-0.227]
+ablation: Branch B only | clean | CREMA-D | 1143 | 0.640 [0.563-0.710] | 1143 | 0.178 [0.130-0.234]
+ablation: Branch B only | clean | RAVDESS | 172 | 0.467 [0.295-0.712] | 172 | 0.240 [0.206-0.269]
+ablation: no adversaries | clean | pooled | 1315 | 0.679 [0.623-0.732] | 1315 | 0.364 [0.317-0.420]
+ablation: no adversaries | clean | CREMA-D | 1143 | 0.695 [0.631-0.758] | 1143 | 0.367 [0.318-0.418]
+ablation: no adversaries | clean | RAVDESS | 172 | 0.496 [0.428-0.572] | 172 | 0.364 [0.223-0.567]
+main (run1b) | clean | pooled | 1315 | 0.689 [0.625-0.748] | 1315 | 0.355 [0.306-0.411]
+main (run1b) | clean | CREMA-D | 1143 | 0.703 [0.630-0.774] | 1143 | 0.357 [0.307-0.408]
+main (run1b) | clean | RAVDESS | 172 | 0.521 [0.432-0.635] | 172 | 0.356 [0.223-0.554]
+ablation: Branch B only | telephony | pooled | 1147 | 0.594 [0.523-0.658] | 1147 | 0.069 [0.041-0.099]
+ablation: Branch B only | telephony | CREMA-D | 1013 | 0.611 [0.546-0.674] | 1013 | 0.064 [0.033-0.099]
+ablation: Branch B only | telephony | RAVDESS | 134 | 0.289 [0.149-0.528] | 134 | 0.131 [0.102-0.165]
+ablation: no adversaries | telephony | pooled | 1147 | 0.657 [0.604-0.704] | 1147 | 0.243 [0.204-0.284]
+ablation: no adversaries | telephony | CREMA-D | 1013 | 0.670 [0.618-0.723] | 1013 | 0.253 [0.211-0.296]
+ablation: no adversaries | telephony | RAVDESS | 134 | 0.446 [0.384-0.523] | 134 | 0.211 [0.124-0.344]
+main (run1b) | telephony | pooled | 1147 | 0.684 [0.632-0.734] | 1147 | 0.257 [0.216-0.302]
+main (run1b) | telephony | CREMA-D | 1013 | 0.694 [0.639-0.751] | 1013 | 0.270 [0.227-0.315]
+main (run1b) | telephony | RAVDESS | 134 | 0.501 [0.400-0.590] | 134 | 0.212 [0.125-0.353]
+baselines B0, B1, B1b: state only (no arousal, valence or distress output)
+ablation: no contrastive loss | pending
+ablation: Branch A (WavLM) only | pending
+
+TABLE 3. DISTRESS (PROXY), PER CLIP: ONE threshold per model chosen on CLEAN VALIDATION clips at 5% FA, applied unchanged to clean AND telephony; masked rows excluded [95% CI]
+NOTE: in phase 1 the clean threshold is chosen AND evaluated on clean validation, so the clean pooled FA is ~5% by construction; the telephony FA is what that threshold achieves on telephony.
+model | condition | corpus | clip score | threshold (clean val) | distress 1 / 0 clips | recall | FA achieved | AUROC
+ablation: Branch B only | clean | pooled | max raw | 0.6088 | 433 / 631 | 0.416 [0.327-0.514] | 0.049 [0.021-0.085] | 0.867 [0.835-0.898]
+ablation: Branch B only | clean | CREMA-D | max raw | 0.6088 | 387 / 560 | 0.421 [0.316-0.543] | 0.048 [0.016-0.091] | 0.867 [0.836-0.901]
+ablation: Branch B only | clean | RAVDESS | max raw | 0.6088 | 46 / 71 | 0.370 [0.306-0.471] | 0.056 [0.000-0.141] | 0.867 [0.795-0.941]
+ablation: Branch B only | clean | pooled | max EMA 0.3 | 0.6080 | 433 / 631 | 0.413 [0.327-0.508] | 0.049 [0.021-0.084] | 0.867 [0.834-0.899]
+ablation: Branch B only | clean | CREMA-D | max EMA 0.3 | 0.6080 | 387 / 560 | 0.419 [0.316-0.537] | 0.050 [0.018-0.091] | 0.867 [0.835-0.902]
+ablation: Branch B only | clean | RAVDESS | max EMA 0.3 | 0.6080 | 46 / 71 | 0.370 [0.306-0.471] | 0.042 [0.000-0.094] | 0.879 [0.809-0.947]
+ablation: no adversaries | clean | pooled | max raw | 0.5950 | 433 / 631 | 0.637 [0.530-0.735] | 0.049 [0.026-0.078] | 0.931 [0.898-0.957]
+ablation: no adversaries | clean | CREMA-D | max raw | 0.5950 | 387 / 560 | 0.643 [0.535-0.752] | 0.037 [0.018-0.059] | 0.942 [0.920-0.964]
+ablation: no adversaries | clean | RAVDESS | max raw | 0.5950 | 46 / 71 | 0.587 [0.290-0.833] | 0.141 [0.000-0.286] | 0.847 [0.702-0.969]
+ablation: no adversaries | clean | pooled | max EMA 0.3 | 0.5364 | 433 / 631 | 0.665 [0.556-0.761] | 0.049 [0.028-0.073] | 0.933 [0.901-0.959]
+ablation: no adversaries | clean | CREMA-D | max EMA 0.3 | 0.5364 | 387 / 560 | 0.674 [0.558-0.780] | 0.043 [0.021-0.066] | 0.942 [0.919-0.964]
+ablation: no adversaries | clean | RAVDESS | max EMA 0.3 | 0.5364 | 46 / 71 | 0.587 [0.290-0.833] | 0.099 [0.000-0.200] | 0.860 [0.744-0.975]
+main (run1b) | clean | pooled | max raw | 0.5804 | 433 / 631 | 0.661 [0.558-0.754] | 0.049 [0.026-0.078] | 0.932 [0.898-0.958]
+main (run1b) | clean | CREMA-D | max raw | 0.5804 | 387 / 560 | 0.669 [0.561-0.773] | 0.037 [0.018-0.059] | 0.944 [0.921-0.965]
+main (run1b) | clean | RAVDESS | max raw | 0.5804 | 46 / 71 | 0.587 [0.290-0.833] | 0.141 [0.000-0.286] | 0.847 [0.704-0.965]
+main (run1b) | clean | pooled | max EMA 0.3 | 0.5047 | 433 / 631 | 0.704 [0.600-0.795] | 0.049 [0.028-0.073] | 0.933 [0.902-0.959]
+main (run1b) | clean | CREMA-D | max EMA 0.3 | 0.5047 | 387 / 560 | 0.718 [0.607-0.817] | 0.043 [0.021-0.066] | 0.944 [0.921-0.965]
+main (run1b) | clean | RAVDESS | max EMA 0.3 | 0.5047 | 46 / 71 | 0.587 [0.290-0.833] | 0.099 [0.000-0.200] | 0.856 [0.738-0.969]
+ablation: Branch B only | telephony | pooled | max raw | 0.6088 | 324 / 603 | 0.148 [0.099-0.212] | 0.017 [0.005-0.033] | 0.843 [0.804-0.880]
+ablation: Branch B only | telephony | CREMA-D | max raw | 0.6088 | 291 / 544 | 0.148 [0.091-0.219] | 0.015 [0.004-0.030] | 0.843 [0.804-0.884]
+ablation: Branch B only | telephony | RAVDESS | max raw | 0.6088 | 33 / 59 | 0.152 [0.000-0.245] | 0.034 [0.000-0.120] | 0.839 [0.725-0.902]
+ablation: Branch B only | telephony | pooled | max EMA 0.3 | 0.6080 | 324 / 603 | 0.139 [0.091-0.200] | 0.017 [0.005-0.033] | 0.842 [0.803-0.881]
+ablation: Branch B only | telephony | CREMA-D | max EMA 0.3 | 0.6080 | 291 / 544 | 0.141 [0.086-0.213] | 0.015 [0.004-0.030] | 0.843 [0.804-0.883]
+ablation: Branch B only | telephony | RAVDESS | max EMA 0.3 | 0.6080 | 33 / 59 | 0.121 [0.000-0.188] | 0.034 [0.000-0.120] | 0.835 [0.705-0.905]
+ablation: no adversaries | telephony | pooled | max raw | 0.5950 | 324 / 603 | 0.552 [0.466-0.640] | 0.053 [0.024-0.085] | 0.912 [0.883-0.939]
+ablation: no adversaries | telephony | CREMA-D | max raw | 0.5950 | 291 / 544 | 0.550 [0.452-0.645] | 0.048 [0.017-0.083] | 0.917 [0.890-0.945]
+ablation: no adversaries | telephony | RAVDESS | max raw | 0.5950 | 33 / 59 | 0.576 [0.272-0.833] | 0.102 [0.000-0.214] | 0.874 [0.752-0.963]
+ablation: no adversaries | telephony | pooled | max EMA 0.3 | 0.5364 | 324 / 603 | 0.608 [0.528-0.692] | 0.066 [0.036-0.100] | 0.912 [0.882-0.940]
+ablation: no adversaries | telephony | CREMA-D | max EMA 0.3 | 0.5364 | 291 / 544 | 0.612 [0.521-0.699] | 0.061 [0.027-0.100] | 0.917 [0.889-0.946]
+ablation: no adversaries | telephony | RAVDESS | max EMA 0.3 | 0.5364 | 33 / 59 | 0.576 [0.272-0.833] | 0.119 [0.032-0.217] | 0.876 [0.759-0.965]
+main (run1b) | telephony | pooled | max raw | 0.5804 | 324 / 603 | 0.568 [0.492-0.649] | 0.061 [0.032-0.095] | 0.911 [0.882-0.937]
+main (run1b) | telephony | CREMA-D | max raw | 0.5804 | 291 / 544 | 0.567 [0.480-0.656] | 0.055 [0.022-0.093] | 0.916 [0.889-0.943]
+main (run1b) | telephony | RAVDESS | max raw | 0.5804 | 33 / 59 | 0.576 [0.272-0.833] | 0.119 [0.032-0.217] | 0.869 [0.732-0.964]
+main (run1b) | telephony | pooled | max EMA 0.3 | 0.5047 | 324 / 603 | 0.654 [0.574-0.732] | 0.078 [0.044-0.116] | 0.911 [0.881-0.938]
+main (run1b) | telephony | CREMA-D | max EMA 0.3 | 0.5047 | 291 / 544 | 0.656 [0.565-0.743] | 0.070 [0.033-0.113] | 0.916 [0.889-0.944]
+main (run1b) | telephony | RAVDESS | max EMA 0.3 | 0.5047 | 33 / 59 | 0.636 [0.455-0.862] | 0.153 [0.032-0.286] | 0.870 [0.737-0.966]
+SECONDARY (re-calibrated per condition, not deployable): threshold re-chosen on TELEPHONY validation, max raw, pooled
+ablation: Branch B only | telephony | pooled | max raw | 0.4699 (telephony val) | 0.343 [0.270-0.435] | 0.050 [0.027-0.078] | re-calibrated per condition, not deployable
+ablation: no adversaries | telephony | pooled | max raw | 0.6270 (telephony val) | 0.528 [0.437-0.616] | 0.050 [0.023-0.080] | re-calibrated per condition, not deployable
+main (run1b) | telephony | pooled | max raw | 0.6270 (telephony val) | 0.537 [0.447-0.630] | 0.050 [0.023-0.080] | re-calibrated per condition, not deployable
+ablation: no contrastive loss | pending
+ablation: Branch A (WavLM) only | pending
+
+TABLE 4. PAIRED, PER CLIP: the 1147 clips (18 speakers) usable in BOTH conditions; difference = telephony - clean, speaker-bootstrap 95% CI (same resampled speakers for both conditions); distress at the ONE clean-validation threshold (max raw)
+model | metric | clean | telephony | difference
+B0 majority class | uar | 0.250 [0.250-0.250] | 0.250 [0.250-0.250] | 0.000 [0.000-0.000]
+B0 majority class | macro_f1 | 0.106 [0.100-0.111] | 0.106 [0.100-0.111] | 0.000 [0.000-0.000]
+B1 eGeMAPS + LR (clean training) | uar | 0.661 [0.614-0.709] | 0.514 [0.475-0.548] | -0.148 [-0.199--0.108]
+B1 eGeMAPS + LR (clean training) | macro_f1 | 0.650 [0.599-0.702] | 0.471 [0.422-0.509] | -0.179 [-0.242--0.128]
+B1b eGeMAPS + LR (telephony-augmented training) | uar | 0.657 [0.616-0.698] | 0.610 [0.572-0.652] | -0.047 [-0.088--0.010]
+B1b eGeMAPS + LR (telephony-augmented training) | macro_f1 | 0.648 [0.604-0.693] | 0.601 [0.566-0.640] | -0.047 [-0.090--0.009]
+ablation: Branch B only | uar | 0.640 [0.584-0.694] | 0.613 [0.571-0.656] | -0.027 [-0.066-0.010]
+ablation: Branch B only | macro_f1 | 0.629 [0.572-0.684] | 0.596 [0.551-0.641] | -0.033 [-0.074-0.008]
+ablation: Branch B only | ccc_arousal | 0.616 [0.539-0.684] | 0.594 [0.523-0.658] | -0.022 [-0.069-0.020]
+ablation: Branch B only | ccc_valence | 0.158 [0.114-0.208] | 0.069 [0.041-0.099] | -0.090 [-0.118--0.065]
+ablation: Branch B only | recall | 0.284 [0.218-0.351] | 0.148 [0.099-0.212] | -0.136 [-0.208--0.062]
+ablation: Branch B only | fa | 0.032 [0.010-0.057] | 0.017 [0.005-0.033] | -0.015 [-0.033-0.000]
+ablation: Branch B only | auroc | 0.852 [0.815-0.887] | 0.843 [0.804-0.880] | -0.009 [-0.034-0.020]
+ablation: no adversaries | uar | 0.767 [0.727-0.811] | 0.737 [0.698-0.778] | -0.030 [-0.061-0.002]
+ablation: no adversaries | macro_f1 | 0.762 [0.712-0.811] | 0.733 [0.687-0.778] | -0.029 [-0.061-0.006]
+ablation: no adversaries | ccc_arousal | 0.669 [0.607-0.726] | 0.657 [0.604-0.704] | -0.011 [-0.035-0.018]
+ablation: no adversaries | ccc_valence | 0.345 [0.297-0.399] | 0.243 [0.204-0.284] | -0.102 [-0.128--0.080]
+ablation: no adversaries | recall | 0.580 [0.467-0.680] | 0.552 [0.466-0.640] | -0.028 [-0.098-0.040]
+ablation: no adversaries | fa | 0.038 [0.019-0.060] | 0.053 [0.024-0.085] | 0.015 [-0.003-0.035]
+ablation: no adversaries | auroc | 0.931 [0.899-0.959] | 0.912 [0.883-0.939] | -0.019 [-0.036-0.000]
+main (run1b) | uar | 0.770 [0.723-0.818] | 0.751 [0.710-0.797] | -0.020 [-0.050-0.011]
+main (run1b) | macro_f1 | 0.766 [0.710-0.816] | 0.747 [0.701-0.796] | -0.018 [-0.051-0.016]
+main (run1b) | ccc_arousal | 0.682 [0.615-0.744] | 0.684 [0.632-0.734] | 0.001 [-0.020-0.033]
+main (run1b) | ccc_valence | 0.336 [0.288-0.391] | 0.257 [0.216-0.302] | -0.079 [-0.104--0.055]
+main (run1b) | recall | 0.605 [0.499-0.703] | 0.568 [0.492-0.649] | -0.037 [-0.100-0.030]
+main (run1b) | fa | 0.038 [0.019-0.060] | 0.061 [0.032-0.095] | 0.023 [0.003-0.045]
+main (run1b) | auroc | 0.932 [0.899-0.959] | 0.911 [0.882-0.937] | -0.020 [-0.039--0.001]
+ablation: no contrastive loss | pending
+ablation: Branch A (WavLM) only | pending
+
+TABLE 5. PER WINDOW (pooled corpora, own usable windows): state UAR and macro-F1, CCC, distress AUROC [95% CI]
+model | condition | windows (speakers) | UAR | macro-F1 | CCC arousal | CCC valence | distress AUROC
+B0 majority class | clean | 1031 (18) | 0.250 [0.250-0.250] | 0.106 [0.102-0.110] | n/a | n/a | n/a
+B1 eGeMAPS + LR (clean training) | clean | 1031 (18) | 0.683 [0.634-0.728] | 0.666 [0.613-0.714] | n/a | n/a | n/a
+B1b eGeMAPS + LR (telephony-augmented training) | clean | 1031 (18) | 0.682 [0.639-0.723] | 0.667 [0.619-0.711] | n/a | n/a | n/a
+ablation: Branch B only | clean | 1031 (18) | 0.672 [0.614-0.725] | 0.661 [0.601-0.715] | 0.622 [0.551-0.692] | 0.192 [0.155-0.233] | 0.875 [0.842-0.907]
+ablation: no adversaries | clean | 1031 (18) | 0.776 [0.725-0.818] | 0.764 [0.710-0.809] | 0.665 [0.602-0.726] | 0.373 [0.318-0.433] | 0.932 [0.896-0.960]
+main (run1b) | clean | 1031 (18) | 0.780 [0.725-0.826] | 0.770 [0.711-0.818] | 0.674 [0.605-0.741] | 0.364 [0.310-0.426] | 0.932 [0.896-0.961]
+B0 majority class | telephony | 864 (18) | 0.250 [0.250-0.250] | 0.106 [0.100-0.112] | n/a | n/a | n/a
+B1 eGeMAPS + LR (clean training) | telephony | 864 (18) | 0.514 [0.481-0.544] | 0.470 [0.426-0.506] | n/a | n/a | n/a
+B1b eGeMAPS + LR (telephony-augmented training) | telephony | 864 (18) | 0.623 [0.581-0.665] | 0.612 [0.572-0.652] | n/a | n/a | n/a
+ablation: Branch B only | telephony | 864 (18) | 0.617 [0.572-0.662] | 0.600 [0.554-0.647] | 0.582 [0.503-0.651] | 0.079 [0.050-0.111] | 0.846 [0.809-0.882]
+ablation: no adversaries | telephony | 864 (18) | 0.739 [0.701-0.778] | 0.734 [0.687-0.779] | 0.645 [0.582-0.699] | 0.250 [0.207-0.295] | 0.912 [0.880-0.940]
+main (run1b) | telephony | 864 (18) | 0.746 [0.707-0.786] | 0.739 [0.691-0.785] | 0.672 [0.614-0.729] | 0.263 [0.215-0.313] | 0.911 [0.880-0.939]
+
+TABLE 6. CONFUSION MATRICES, PER CLIP, pooled corpora (rows true, columns predicted)
+B0 majority class | clean
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |          0 |        176 |          0 |          0 |              0
+          stressed |          0 |        223 |          0 |          0 |              0
+             angry |          0 |        228 |          0 |          0 |              0
+        distressed |          0 |        210 |          0 |          0 |              0
+B1 eGeMAPS + LR (clean training) | clean
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |        147 |          9 |          4 |         16 |              0
+          stressed |         41 |        118 |         28 |         36 |              0
+             angry |         19 |          9 |        198 |          2 |              0
+        distressed |         74 |         32 |          3 |        101 |              0
+B1b eGeMAPS + LR (telephony-augmented training) | clean
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |        145 |          8 |          1 |         22 |              0
+          stressed |         45 |        113 |         27 |         38 |              0
+             angry |         24 |         10 |        192 |          2 |              0
+        distressed |         62 |         33 |          4 |        111 |              0
+ablation: Branch B only | clean
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |        136 |          7 |          3 |         30 |              0
+          stressed |         32 |        117 |         28 |         46 |              0
+             angry |         21 |         11 |        194 |          2 |              0
+        distressed |         58 |         36 |          7 |        109 |              0
+ablation: no adversaries | clean
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |        160 |          4 |          2 |         10 |              0
+          stressed |         14 |        157 |         20 |         32 |              0
+             angry |         12 |          3 |        212 |          1 |              0
+        distressed |         50 |         36 |          8 |        116 |              0
+main (run1b) | clean
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |        159 |          4 |          2 |         11 |              0
+          stressed |         13 |        151 |         21 |         38 |              0
+             angry |          9 |          3 |        214 |          2 |              0
+        distressed |         46 |         33 |          8 |        123 |              0
+B0 majority class | telephony
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |          0 |        161 |          0 |          0 |              0
+          stressed |          0 |        191 |          0 |          0 |              0
+             angry |          0 |        226 |          0 |          0 |              0
+        distressed |          0 |        133 |          0 |          0 |              0
+B1 eGeMAPS + LR (clean training) | telephony
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |         32 |          0 |          0 |        129 |              0
+          stressed |         16 |         45 |         23 |        107 |              0
+             angry |         17 |          6 |        164 |         39 |              0
+        distressed |         11 |          3 |          0 |        119 |              0
+B1b eGeMAPS + LR (telephony-augmented training) | telephony
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |        120 |         11 |          5 |         25 |              0
+          stressed |         30 |        110 |         28 |         23 |              0
+             angry |         17 |         14 |        192 |          3 |              0
+        distressed |         61 |         32 |          4 |         36 |              0
+ablation: Branch B only | telephony
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |        127 |         12 |         10 |         12 |              0
+          stressed |         29 |        100 |         46 |         16 |              0
+             angry |         19 |          4 |        203 |          0 |              0
+        distressed |         55 |         39 |          7 |         32 |              0
+ablation: no adversaries | telephony
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |        140 |          7 |          5 |          9 |              0
+          stressed |         13 |        140 |         23 |         15 |              0
+             angry |         12 |          4 |        209 |          1 |              0
+        distressed |         33 |         41 |          3 |         56 |              0
+main (run1b) | telephony
+  true \ predicted |       calm |   stressed |      angry | distressed | untrained head
+              calm |        142 |          6 |          2 |         11 |              0
+          stressed |         15 |        136 |         22 |         18 |              0
+             angry |         13 |          4 |        208 |          1 |              0
+        distressed |         38 |         30 |          0 |         65 |              0
+
+NOT ATTEMPTED / PENDING
+ablation: no contrastive loss | pending (no checkpoint yet)
+ablation: Branch A (WavLM) only | pending (no checkpoint yet)
+seed 43 | not attempted
+seed 44 | not attempted
+cross-corpus test | not attempted
+self-recorded set | not attempted
+real calls | not attempted
+
+PREDICTION FILES (git-ignored; per window and per clip, labels, speaker, corpus, gender, age band, condition): outputs/a2/predictions_val.csv.gz
+
+MARKDOWN (paste into docs/RESULTS_TABLE.md by hand; this tool does not write docs/)
+PROVISIONAL: acted speech, few speakers, clip level. Partition: validation. Pooled CREMA-D + RAVDESS, per clip, each condition on its own usable clips, 95% speaker-bootstrap CIs. Distress: proxy labels, ONE threshold per model from clean validation at 5% FA, no smoothing.
+
+| Model | Condition | UAR (4 states) | Macro-F1 | CCC arousal | CCC valence | Distress recall | FA achieved | Distress AUROC |
+|---|---|---|---|---|---|---|---|---|
+| B0 majority class | clean | 0.250 [0.250-0.250] | 0.105 [0.103-0.109] | n/a | n/a | n/a | n/a | n/a |
+| B1 eGeMAPS + LR (clean training) | clean | 0.678 [0.630-0.725] | 0.665 [0.612-0.711] | n/a | n/a | n/a | n/a | n/a |
+| B1b eGeMAPS + LR (telephony-augmented training) | clean | 0.675 [0.634-0.714] | 0.664 [0.620-0.705] | n/a | n/a | n/a | n/a | n/a |
+| ablation: Branch B only | clean | 0.667 [0.613-0.719] | 0.657 [0.601-0.706] | 0.630 [0.565-0.694] | 0.180 [0.136-0.227] | 0.416 [0.327-0.514] | 0.049 [0.021-0.085] | 0.867 [0.835-0.898] |
+| ablation: no adversaries | clean | 0.774 [0.726-0.817] | 0.762 [0.710-0.808] | 0.679 [0.623-0.732] | 0.364 [0.317-0.420] | 0.637 [0.530-0.735] | 0.049 [0.026-0.078] | 0.931 [0.898-0.957] |
+| main (run1b) | clean | 0.776 [0.727-0.820] | 0.766 [0.712-0.813] | 0.689 [0.625-0.748] | 0.355 [0.306-0.411] | 0.661 [0.558-0.754] | 0.049 [0.026-0.078] | 0.932 [0.898-0.958] |
+| B0 majority class | telephony | 0.250 [0.250-0.250] | 0.106 [0.100-0.111] | n/a | n/a | n/a | n/a | n/a |
+| B1 eGeMAPS + LR (clean training) | telephony | 0.514 [0.475-0.548] | 0.471 [0.422-0.509] | n/a | n/a | n/a | n/a | n/a |
+| B1b eGeMAPS + LR (telephony-augmented training) | telephony | 0.610 [0.572-0.652] | 0.601 [0.566-0.640] | n/a | n/a | n/a | n/a | n/a |
+| ablation: Branch B only | telephony | 0.613 [0.571-0.656] | 0.596 [0.551-0.641] | 0.594 [0.523-0.658] | 0.069 [0.041-0.099] | 0.148 [0.099-0.212] | 0.017 [0.005-0.033] | 0.843 [0.804-0.880] |
+| ablation: no adversaries | telephony | 0.737 [0.698-0.778] | 0.733 [0.687-0.778] | 0.657 [0.604-0.704] | 0.243 [0.204-0.284] | 0.552 [0.466-0.640] | 0.053 [0.024-0.085] | 0.912 [0.883-0.939] |
+| main (run1b) | telephony | 0.751 [0.710-0.797] | 0.747 [0.701-0.796] | 0.684 [0.632-0.734] | 0.257 [0.216-0.302] | 0.568 [0.492-0.649] | 0.061 [0.032-0.095] | 0.911 [0.882-0.937] |
+| ablation: no contrastive loss | - | pending | | | | | | |
+| ablation: Branch A (WavLM) only | - | pending | | | | | | |
+| seed 43 | - | not attempted | | | | | | |
+| seed 44 | - | not attempted | | | | | | |
+| cross-corpus test | - | not attempted | | | | | | |
+| self-recorded set | - | not attempted | | | | | | |
+| real calls | - | not attempted | | | | | | |
+
+WHAT THESE NUMBERS DO NOT SHOW
+Acted speech from two corpora (CREMA-D, RAVDESS), few speakers, short isolated clips: not real collection calls, not spontaneous speech, not Indian English or Hindi. State labels are mapped from acted emotion categories, arousal/valence are DERIVED from those categories, and distress is a PROXY label, so 'recall' means agreement with a proxy, not detection of real distress. Telephony is simulated (G.711, band-limit, synthetic noise), not a real phone line. Clip-level numbers say nothing about a live call, where the engine uses smoothing, a caller baseline and the safety FSM. With few speakers per corpus the intervals are wide; RAVDESS rows rest on very few speakers. One training seed only.
+
+phase 2 (only when a human says so): .venv\Scripts\python scripts\evaluate.py --partition test --final

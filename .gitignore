@@ -3,6 +3,7 @@
 # Rule of thumb: if it is data, audio, a model weight, a secret, a
 # personal/consent record, a log, or something a script can regenerate,
 # it does NOT go to GitHub.
+# The only deliberate exceptions are listed in section 17 (the last section).
 # =====================================================================
 
 # ---------- 1. Datasets and audio (licences + privacy) ----------
@@ -41,7 +42,8 @@ data/splits/*selfrec*
 *.rar
 
 # ---------- 2. Model weights and checkpoints ----------
-# Share weights via a Kaggle Dataset / Hugging Face / Drive link in README
+# Training checkpoints stay local. Only the single final release weight is
+# allowed through (see section 17).
 models/**
 !models/.gitkeep
 *.pt
@@ -226,3 +228,13 @@ venv*/
 *.hdf5
 *.feather
 *.arrow
+
+# ---------- 17. DELIBERATE EXCEPTIONS (keep this section LAST: later lines win) ----------
+# These two files let a fresh clone start the real model in the demo.
+# Neither holds audio, personal data or training clips:
+#   - the final release weights (about 2.9 MB, weights + training metadata only)
+#   - the training-set normalisation statistics (feature names, means, stds, counts)
+!models/release/
+!models/release/best.pt
+!data/processed/
+!data/processed/population_stats_train.json

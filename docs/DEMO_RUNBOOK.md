@@ -29,12 +29,27 @@ Run everything from the repo root in PowerShell with the project `.venv`. Full d
    - **Demo speaker rule (D4e, fixed before the calls were built).** Use a VALIDATION speaker only, never a test speaker. For each speaker, take the median over their 3 neutral calls of each call's max smoothed distress (population input, alpha 0.3). Choose the speaker whose value is the median across the 14 speakers; with 14 the lower median is used. That is validation speaker 14 (value 0.580; the upper median would be speaker 3, 0.588). Print it with `scripts\calibrate_joined_calls.py <D4c results> --demo-speaker`.
    - All three calls share the same 4 neutral lead-in sentences (10.7 s) and the same 4 target sentences. Only the target section's emotion differs.
 
+## First run on a new machine
+- WavLM must be in the local Hugging Face cache; the demo never downloads it. With internet on, run once:
+  `.venv\Scripts\python -c "from transformers import WavLMModel; WavLMModel.from_pretrained('microsoft/wavlm-base-plus')"`
+  then restart the demo.
+- The no-flag start (below) checks the cache without loading anything. If WavLM is not cached it starts the **SAMPLE DATA** fixture and prints this command on the console and on page 1.
+
+## Quick start with no flags (UI2; not the stage command)
+- `.venv\Scripts\python scripts\run_demo.py` starts live checking: the real engine with the browser microphone and WAV upload, the safety probe on, population input, nothing recorded. It needs a checkpoint (searched: `--checkpoint`, then `models\release\`, then `models\checkpoints\run1b\seed_42\`, a folder holding `best.pt`) and the population statistics file named in `configs\model.yaml` (`baselining.population_stats_path`, currently `data\processed\population_stats_train.json`).
+- If either is missing it starts the **SAMPLE DATA** fixture and names the missing file on the console and on page 1. Say so: it is not model output.
+- WavLM must already be cached (step 1 above): the demo never downloads it.
+- Release weights: trained on CREMA-D (ODbL 1.0 + DbCL 1.0) and RAVDESS (CC BY-NC-SA 4.0); non-commercial research use, share-alike.
+- The stage commands below use explicit flags and are unchanged.
+
 ## Start order on the day
 1. Close other heavy programs. Plug in the laptop's power (CPU speed matters). Turn off Wi-Fi if you want to (the demo is offline).
 2. Start the server:
    `.venv\Scripts\python scripts\run_demo.py --source engine --audio demo\calls\call_a_neutral.wav --checkpoint models\checkpoints\run1b\seed_42 --model-input population --error-page`
    - The model takes about 10 s to load.
    - The console prints `scenes: demo/scenes.local.json` and the URL.
+   - (A4a) The **"Try to break the safety rule"** panel works only if the server was started with `--safety-probe`. To show it, add `--safety-probe` to the end of this command (and of the browser-input command below). Without the flag the panel reports "the safety probe is not enabled on this server (start it with --safety-probe)" (`src/vaani/demo/server.py`, `PROBE_OFF`).
+   - (A4a) **Never add `--no-realtime` or `--record` to any command on stage.**
 3. Open `http://127.0.0.1:8765/` in Chrome with hardware acceleration on, and press **F** for full screen.
 4. **Dry run.** Play call-a once all the way through before the audience arrives. The first update of a fresh server can take about 1 s; later updates take about 0.24 s (p50) to 0.33 s (p95).
 5. On stage, use **N / P** to step through call-a (neutral), call-b (fear) and call-c (sad). **R** restarts the current call. **Space** pauses the display.

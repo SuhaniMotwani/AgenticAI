@@ -1,6 +1,8 @@
 """Run the VAANI-Safe local demo server (127.0.0.1 only). Details and the update schema: docs/DEMO.md.
 
 Examples (Windows, from the repo root):
+    .venv\\Scripts\\python scripts\\run_demo.py           (no flags: live checking when a checkpoint and the
+        population statistics are found, else SAMPLE DATA with one line naming the missing file; --help)
     .venv\\Scripts\\python scripts\\run_demo.py --source fixture              (SAMPLE DATA, no model)
     .venv\\Scripts\\python scripts\\run_demo.py --source engine --audio <call.wav> ^
         --checkpoint models\\checkpoints\\<run>\\seed_42 --record demo1.jsonl

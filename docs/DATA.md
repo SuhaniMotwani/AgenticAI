@@ -3,6 +3,23 @@
 > Rule: a dataset is registered here BEFORE it is used. Verify licences on the official dataset page; do not rely on memory.
 > No raw data, audio or personal data in this repo.
 
+## 0. At a glance (A4a summary; the sections below hold the detail and sources)
+- **Datasets used:** CREMA-D, ODbL 1.0 (database) + DbCL 1.0 (contents); RAVDESS speech, CC BY-NC-SA 4.0 (section 1).
+- **Not used:** MELD, TESS, EmoV-DB, IEMOCAP, MSP-Podcast, IITKGP-SEHSC and any self-recorded set. The cross-corpus and self-recorded test rows read "not attempted" in `results/reports/eval_test.txt`.
+- **Label mapping** (section 3):
+  - angry <- CREMA-D ANG / RAVDESS angry;
+  - stressed <- fear (CREMA-D FEA / RAVDESS fearful);
+  - distressed <- sad;
+  - calm <- neutral, and RAVDESS calm;
+  - happy, disgust and surprised are masked (no state);
+  - evasive, resigned and cooperative have no source data (`configs/states_mapping.yaml` `uncovered_states`).
+- **Label types:**
+  - the state is MAPPED from an acted emotion category, not a human-rated state;
+  - arousal and valence are DERIVED from the category, not rated;
+  - distress is a PROXY: 1 for sad and fear, 0 for neutral, calm, happy and angry, masked for disgust and surprised. It is an acted-emotion proxy, not a measured or clinical state.
+- **Splits:** speaker-disjoint, seed 1234, 0.70 / 0.15 / 0.15 of speakers per dataset, stratified by gender. Frozen: `configs/data.yaml` `splits.frozen: true`, with SHA-256 values in section 4. The counts are in section 4 ("Real result"). The TEST split was scored once, by `scripts/evaluate.py --partition test --final` (`outputs/test_used.json`).
+- **Self-recorded data:** none was collected for this build (`demo/scope.json`: "Self-recorded, consented evaluation set", not attempted). Rules for any future collection are in section 5.
+
 ## 1. Dataset register
 | Dataset | Official link | Licence (verified on page) | Access date | Language / speakers | Used for (train / val / test / cross-corpus / matched-text) | Notes |
 |---|---|---|---|---|---|---|
@@ -96,3 +113,13 @@ val_ravdess.csv     db82a76abbe6052bccdcd09188dd9aa22de64f44d2814a643dfe378d8d4c
 test_ravdess.csv    8c16b838b81a317bf956228a981514c03c8ed73c0182e5be677e62bd2e77e343
 ```
 - Freeze date / reviewer initials: [HUMAN: fill after setting `splits.frozen: true` in `configs/data.yaml`]
+  - A4a note: `configs/data.yaml` now has `splits.frozen: true`, with the comment "HUMAN-SET (2026-12-12)". The reviewer initials are still [HUMAN: fill].
+
+## 5. Self-recorded data rules (A4a)
+None has been collected for this build (`demo/scope.json`). If any is collected:
+- **Consent first:** only speakers who signed the written consent form (`docs/CONSENT_FORM_TEMPLATE.md`) are recorded. The form covers anonymous IDs and the right to have recordings deleted.
+- **Anonymised IDs only** (S001, S002, ...). The name-to-ID list is kept offline by the team leader (`docs/CONSENT_FORM_TEMPLATE.md`). It never enters the repository, a script, a log or a report.
+- **Never in the repository:** audio under `data/self_recorded/`, and split files named `*self_recorded*` or `*selfrec*`, are git-ignored (`.gitignore`). File names must contain "self_recorded" or "selfrec".
+- **Held-out test only:** self-recorded clips are never used for training or tuning (section 4).
+- **Labels:** follow `docs/ANNOTATION_PROTOCOL.md`. Report Krippendorff's alpha (ordinal for arousal/valence, nominal for state) per attribute and per language, even if it is low. Krippendorff's alpha: [HUMAN: fill] (no self-labelled data exists yet).
+- **Scripts:** `docs/RECORDING_SCRIPT.md`. The Hindi lines need native review before use.
