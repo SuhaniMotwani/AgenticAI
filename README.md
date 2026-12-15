@@ -21,6 +21,7 @@ It was built for the **Perfios x IIT Bombay Techfest Hackathon 2026**, Theme 1 (
 - **Real-time on a laptop CPU.** Each update takes under 0.4 s against a 500 ms budget: a laptop latency check had a p95 of 326 ms and a max of 374 ms over 186 updates (`docs/RESULTS_TABLE.md` section 8).
 - **Try to break it, live.** Demo page 8 lets you ask the safety layer for a forbidden action on a fresh state machine and run 1,000 random sequences. It reports the refusal and "violations found: 0".
 - **Honest provenance on every screen.** A stamp says whether the real model, a replay or SAMPLE DATA is behind the page, so sample data is never shown as live.
+- **A consented self-recorded pilot.** Four speakers recorded one sentence in the four trained states on phones; a blind rater labelled the clips and the script reports accuracy, a confusion matrix and Krippendorff's alpha. It is reported as a pilot (7 clips) and shows a phone-recording domain gap (`results/reports/pilot_selfrec_summary.md`).
 - **Call-level calibration.** Thresholds set on short clips fail on whole calls: a 5% per-window false-alarm rate gives about 68% false latches over 22 windows (1 - 0.95^22). The live thresholds (0.72 and 0.85) are set at the call level on validation.
 
 ## Results snapshot
@@ -35,8 +36,11 @@ Main model (run1b), TEST split (17 held-out speakers), scored once, per clip, 95
 | Content invariance: UAR on the same 776 clips | 0.805 (voice) | 0.273 (text only: sentence id) | `results/reports/content_invariance.md` |
 | Same speaker, same sentence, different state: pairs told apart | 0.876 [0.840 to 0.908] | 0.000 (text only) | `results/reports/content_invariance.md` |
 | Distress recall (proxy) at threshold 0.5804, clean | 0.854 at a false-alarm rate of 0.118 | n/a | `results/reports/eval_test.txt` Table 3 |
+| Self-recorded Indian-English pilot, UAR (acted, phone-recorded; pilot only) | 0.375 (accuracy 0.429; 7 clips, 4 consenting speakers) | Chance 0.250 | `results/reports/pilot_selfrec_summary.md` |
 | Latency per update, p95 / max (laptop CPU) | 326 ms / 374 ms | Budget 500 ms | Laptop latency check (186 updates), `docs/RESULTS_TABLE.md` section 8 |
 | Escalation actions after distress | 0 | n/a | `docs/RESULTS_TABLE.md` section 10 |
+
+**Self-recorded pilot.** Four consenting speakers (IDs S101 to S104, Indian English, acted) each said "I will check my account and call you back tomorrow, I promise" in calm, stressed, angry and distressed on a phone. One second person labelled shuffled copies blind from the four states and matched the speaker's intended label on 7 of 7 clips (Krippendorff's alpha 1.000; one rater, so not a validated protocol). The model's UAR is 0.375 and it called 5 of 7 clips angry, a domain gap between studio acted speech and phone recordings. Nothing was tuned on these clips and 7 clips support no interval. The audio is not in the repository (consent); `scripts/pilot_eval.py` reproduces the figures from a folder of such recordings and a labels file (`--dry-run` checks the files first). Source: `results/reports/pilot_selfrec_summary.md`.
 
 Every success metric of the brief, in the brief's format (metric, value, test set, baseline), is in **`docs/RESULTS_TABLE.md`**. The fairness breakdown is in `docs/FAIRNESS.md`.
 
@@ -141,6 +145,7 @@ These commands need the datasets in `data/raw/` and the trained checkpoints in `
 | Call-level TEST check | `.venv\Scripts\python scripts\diagnose_demo_calls.py --heldout --splits test --settings population --out <file>.json` | `results/reports/test_heldout.json` |
 | Escalation check and fuzz | `.venv\Scripts\python -m pytest tests\test_model_check.py tests\test_fuzz.py`; also demo page 8 | Test output |
 | Latency per update | `.venv\Scripts\python scripts\measure_latency.py --audio <call.wav> --out results\<name>` | The reported latency figures are in `docs/RESULTS_TABLE.md` section 8 |
+| Self-recorded pilot (needs your own consented recordings named `self_recorded_S101_calm.wav` etc. and a labels CSV with `file,speaker_id,self_label,rater_label`) | `.venv\Scripts\python scripts\pilot_eval.py --audio-dir <folder> --labels <labels.csv> --out-dir outputs\pilot` (add `--dry-run` to check the files first) | The pilot figures in `results/reports/pilot_selfrec_summary.md`; audio is not in the repository |
 
 **Notes on the inputs**
 - `fairness.py` and `content_invariance.py` read the TEST prediction cache that the TEST run writes (`outputs/a2/predictions_test.csv.gz`). They load no model and do not score TEST again.
@@ -182,8 +187,9 @@ These commands need the datasets in `data/raw/` and the trained checkpoints in `
 |---|---|---|---|
 | CREMA-D | ODbL 1.0 (database) + DbCL 1.0 (contents) | Cao, Cooper, Keutmann, Gur, Nenkova and Verma (2014), "CREMA-D: Crowd-sourced Emotional Multimodal Actors Dataset", IEEE Transactions on Affective Computing 5(4): 377-390 | train / val / test, speaker-independent |
 | RAVDESS (speech) | CC BY-NC-SA 4.0 | Livingstone and Russo (2018), PLoS ONE 13(5): e0196391 | train / val / test, speaker-independent |
+| Self-recorded pilot (4 speakers, 7 clips) | Written informed consent; anonymised IDs; audio not in the repository | Team recordings | Evaluation only; never used for training or tuning |
 
-- **No dataset audio is in this repository.** The register, label mapping and splits are in `docs/DATA.md`.
+- **No dataset audio and no pilot audio is in this repository.** The register, label mapping and splits are in `docs/DATA.md`.
 - **Pretrained model and features:**
   - WavLM-Base+ (`microsoft/wavlm-base-plus`; Chen et al. (2022), IEEE Journal of Selected Topics in Signal Processing 16(6): 1505-1518);
   - eGeMAPS via openSMILE (Eyben et al. (2016), IEEE Transactions on Affective Computing 7(2): 190-202).
